@@ -148,7 +148,8 @@ func TestWindowsSchannelCRL(t *testing.T) {
 	}
 	base := "http://" + listener.Addr().String()
 	msg, err := check(base + "/missing.crl")
-	if err == nil || !(strings.Contains(msg, "REVOCATION") || strings.Contains(msg, "0x800920")) {
+	diagnostic := strings.ToLower(msg)
+	if err == nil || !(strings.Contains(diagnostic, "revocation") || strings.Contains(diagnostic, "0x800920")) {
 		t.Fatalf("Schannel negative control: %v %s", err, msg)
 	}
 	before := requests.Load()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -38,13 +39,25 @@ func TestVMControlContext(t *testing.T) {
 	}
 	for _, path := range []string{"ordinary.vmx", "accessible.vmx"} {
 		v := VM{Path: path, vmrun: exe, device: "ethernet0"}
+		wantFallback := path == "ordinary.vmx" && windows.GetCurrentProcessToken().IsElevated()
+		if wantFallback {
+			shell, shellErr := ordinaryDesktopShell()
+			if shellErr != nil {
+				// An elevated runner may have no same-user, non-elevated desktop.
+				err := v.selectControlContext()
+				if err == nil || !strings.Contains(err.Error(), "无法取得同一账户的普通权限") || v.controlShell != 0 {
+					t.Fatalf("%s: expected a failed fallback without a desktop handle, got %v", path, err)
+				}
+				continue
+			}
+			windows.CloseHandle(shell)
+		}
 		if err := v.selectControlContext(); err != nil {
 			t.Fatal(err)
 		}
 		if v.controlShell != 0 {
 			defer windows.CloseHandle(v.controlShell)
 		}
-		wantFallback := path == "ordinary.vmx" && windows.GetCurrentProcessToken().IsElevated()
 		if (v.controlShell != 0) != wantFallback {
 			t.Fatalf("%s: expected ordinary-user fallback=%v", path, wantFallback)
 		}
