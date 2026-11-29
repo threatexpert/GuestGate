@@ -50,7 +50,12 @@ jobs:
         run: |
           rustup toolchain install 1.88.0-x86_64-pc-windows-msvc --profile minimal --target x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_PATH
+          # The hosted NDK includes LLVM windres for both Windows COFF targets.
+          $llvm = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/bin'
+          foreach ($tool in 'clang.exe', 'llvm-windres.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $llvm $tool))) { throw "Missing $tool in $llvm" }
+          }
+          $llvm >> $env:GITHUB_PATH
       - name: Package and test Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -102,7 +107,9 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           files=(GuestGate-"${TAG}"-{windows,macos}-{amd64,arm64}.zip)
           for file in "${files[@]}"; do test -s "$file"; done
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .sha)"
+          tag_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          build_commit=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .sha)
+          test -n "$tag_commit" && test "$tag_commit" = "$build_commit"
           if ! gh release view "$TAG" --json isDraft > release.json; then
             gh release create "$TAG" --verify-tag --draft --title "GuestGate $TAG" --generate-notes
           elif jq -e '.isDraft == false' release.json >/dev/null; then
