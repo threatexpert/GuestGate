@@ -75,7 +75,9 @@ func (r *Relay) run() {
 		if err == nil {
 			started := time.Now()
 			a.serve(r.ctx)
-			r.publish(nil, net.ErrClosed)
+			// Reconnecting: new probes wait for the next association attempt.
+			// Its result, rather than the previous socket's EOF, decides the probe.
+			r.publish(nil, nil)
 			if time.Since(started) >= 3*time.Second {
 				delay = minDelay
 			}
