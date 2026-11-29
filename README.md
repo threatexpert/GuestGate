@@ -101,6 +101,12 @@ sh scripts/build-macos.sh dist arm64      # 仅 Apple 芯片；Intel 使用 amd6
 
 默认使用本地签名，可通过 `CODESIGN_IDENTITY` 指定签名身份。
 
+## GitHub 自动构建与发布
+
+推送到 `main`、向 `main` 提交拉取请求，或在 **Actions → Build and release → Run workflow** 手动运行，都会构建 Windows 和 macOS 的 x64、ARM64 包。运行成功后，可在该次 Actions 运行的 **Artifacts** 中下载。
+
+发布正式版本时，先同步界面、Windows 资源和 macOS 应用版本，提交到 `main`，再为该提交创建并推送匹配的 `v主版本.次版本.修订号` 标签。工作流在两端测试通过、四个 ZIP 校验成功后，将它们一起发布到 GitHub Releases。macOS 包使用本地签名。
+
 ## 许可证
 
 [MIT License](LICENSE)
