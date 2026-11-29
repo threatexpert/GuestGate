@@ -1,33 +1,10 @@
 package gateway
 
 import (
-	"time"
-
-	"guestgate/internal/dnsrelay"
+	"guestgate/internal/telemetry"
 )
 
-type SessionStats struct {
-	TCPConnections, UDPControls int
-	Server, DNS, LocalTCPError  string
-	Health                      dnsrelay.Health
-	Probing                     bool
-	UpBytes, DownBytes          uint64
-	UpRate, DownRate            uint64
-}
-
-type trafficSample struct {
-	at       time.Time
-	up, down uint64
-}
-
-func (s *SessionStats) sample(previous *trafficSample, now time.Time, up, down uint64) {
-	s.UpBytes, s.DownBytes = up, down
-	if elapsed := now.Sub(previous.at).Seconds(); elapsed > 0 {
-		s.UpRate = uint64(float64(up-previous.up) / elapsed)
-		s.DownRate = uint64(float64(down-previous.down) / elapsed)
-	}
-	*previous = trafficSample{now, up, down}
-}
+type SessionStats = telemetry.SessionStats
 
 type SetupStep struct {
 	Title, State, Detail string

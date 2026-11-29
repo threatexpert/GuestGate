@@ -15,7 +15,7 @@
       }
       if (prompt.ID === currentID) return;
       currentID = prompt.ID;
-      const vm = machines.get(prompt.VM.toLowerCase())?.vm;
+      const vm = machines.get(vmKey(prompt.VM))?.vm;
       setText(el("exit-machine"), vm?.Name || prompt.VM.split(/[\\/]/).pop());
       setText(el("exit-path"), displayPath(prompt.VM));
       setText(el("exit-title"), prompt.Switching ? "确认新上游的出口 IP" : "确认出口 IP");

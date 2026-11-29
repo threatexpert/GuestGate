@@ -1,3 +1,5 @@
+//go:build windows
+
 package profiles
 
 import (
@@ -13,14 +15,6 @@ import (
 
 	"guestgate/internal/usersecret"
 )
-
-type Preferences struct {
-	Proxy, DNS, RESTPassword string
-	AllowHostAccess          bool
-	SkipExitConfirmation     bool
-	RecordTraffic            bool
-	RecordingRoot            string
-}
 
 // Key by the full VMX path. Display names and VMX basenames can both repeat.
 func preferencePath(vm string) (string, error) {

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/binary"
+	"guestgate/internal/telemetry"
 	"net"
 	"net/netip"
 	"strings"
@@ -136,13 +137,13 @@ func TestProbeTargetsRequestedSession(t *testing.T) {
 
 func TestSessionRatesReturnToIdle(t *testing.T) {
 	start := time.Now()
-	last := trafficSample{at: start}
+	last := telemetry.Sample{At: start}
 	var s SessionStats
-	s.sample(&last, start.Add(2*time.Second), 3072, 8192)
+	s.Sample(&last, start.Add(2*time.Second), 3072, 8192)
 	if s.UpRate != 1536 || s.DownRate != 4096 {
 		t.Fatal(s)
 	}
-	s.sample(&last, start.Add(3*time.Second), 3072, 8192)
+	s.Sample(&last, start.Add(3*time.Second), 3072, 8192)
 	if s.UpRate != 0 || s.DownRate != 0 || s.UpBytes != 3072 || s.DownBytes != 8192 {
 		t.Fatal(s)
 	}

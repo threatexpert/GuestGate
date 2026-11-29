@@ -7,13 +7,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"guestgate/internal/activity"
+
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-type ActivityEntry struct {
-	Time          int64
-	Kind, Message string
-}
+type ActivityEntry = activity.Entry
 
 // Collect on the packet path, then drain into the existing worker status pipe.
 // A burst must never hold up a guest connection on UI or pipe I/O.
@@ -37,7 +36,7 @@ func (b *activityBatch) add(kind, message string) {
 		}
 		message = message[:n] + "…"
 	}
-	entry := ActivityEntry{time.Now().UnixMilli(), kind, message}
+	entry := ActivityEntry{Time: time.Now().UnixMilli(), Kind: kind, Message: message}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.entries) == activityBatchLimit {
@@ -67,7 +66,7 @@ func (b *activityBatch) drain() []ActivityEntry {
 	defer b.mu.Unlock()
 	out := b.entries
 	if b.skipped > 0 {
-		out = append(out, ActivityEntry{time.Now().UnixMilli(), "GuestGate", fmt.Sprintf("活动过于频繁，本批省略 %d 条记录", b.skipped)})
+		out = append(out, ActivityEntry{Time: time.Now().UnixMilli(), Kind: "GuestGate", Message: fmt.Sprintf("活动过于频繁，本批省略 %d 条记录", b.skipped)})
 	}
 	b.entries = nil
 	b.skipped = 0

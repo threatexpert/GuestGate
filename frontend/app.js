@@ -1,6 +1,8 @@
 "use strict";
 const api = window.go.main.App;
 const el = id => document.getElementById(id);
+let fusionHost = false;
+const vmKey = path => fusionHost ? path : path.toLowerCase();
 const form = el("settings");
 const fields = form.elements;
 const machines = new Map();
@@ -66,11 +68,11 @@ function paintForm(fill = false) {
   const isolatedNetwork = state?.Running && state.IsolatedNetwork || (vm.IsOwnNetwork && vm.CurrentNetwork);
   setText(el("network"), isolated ? (isolatedNetwork ? "专用隔离网络 · "+isolatedNetwork : "启用时将网卡从 "+vm.CurrentNetwork+" 切换到专用隔离网络，上网必须通过代理。") : switching
     ? "启用时将网卡从 " + vm.CurrentNetwork + " 切换到共享仅主机网络（VMnet1）。"
-    : "共享仅主机网络 · " + vm.Network + "　 网卡 " + vm.MAC);
+    : "共享仅主机网络 · " + vm.Network + (vm.MAC ? "　 网卡 " + vm.MAC : ""));
   if (fill) {
     proxyEditor.set(row.prefs.Proxy);
     fields.dns.value = row.prefs.DNS;
-    fields.rest.value = row.prefs.RESTPassword;
+    fields.rest.value = row.prefs.RESTPassword || "";
     fields.blockHost.checked=isolated;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
@@ -290,7 +292,7 @@ function drawSessions() {
       }
       setText(node.children[1], step.Title);
       let plannedSwitch = "";
-      if (i === 1 && vm && step.State === "pending" && (row.prefs.AllowHostAccess ? vm.NeedsSwitch : !vm.IsOwnNetwork)) {
+      if (!fusionHost && i === 1 && vm && step.State === "pending" && (row.prefs.AllowHostAccess ? vm.NeedsSwitch : !vm.IsOwnNetwork)) {
         const current = (vm.CurrentNetwork || "当前网络").replace(/^vmnet/i, "VMnet");
         const target = row.prefs.AllowHostAccess ? "共享仅主机网络（VMnet1）" : "专用隔离网络";
         plannedSwitch = "将把虚拟机网卡从 " + current + " 切换到" + target + "。";
@@ -423,7 +425,7 @@ async function refresh() {
     const vms=await api.Machines();
     const found=new Set();
     for (const vm of vms || []) {
-      const key=vm.Path.toLowerCase();found.add(key);
+      const key=vmKey(vm.Path);found.add(key);
       const row=machines.get(key) || add(vm,key);
       row.vm=vm;row.present=true;
       if (!row.loaded && row.error) {row.error="";load(row);}
@@ -509,4 +511,15 @@ el("close-finish").onclick=()=>window.runtime.Quit();
 window.runtime.EventsOn("guestgate:closing",showCleanup);
 initRouteDialog();
 initConnectionDialog();
-refresh();poll();
+async function initialize() {
+  const env = await window.runtime.Environment();
+  fusionHost = env.platform === "darwin";
+  if (fusionHost) {
+    document.body.classList.add("fusion-host");
+    setText(el("encrypted-note"), "此虚拟机已加密。启用时 macOS 可能请求授权读取 Fusion 为它保存的密码。");
+    setText(el("guide-network"), "将 Fusion 虚拟机的唯一网卡接到专用隔离网络或共享仅主机网络，切断原来的外网连接。");
+  }
+  refresh();
+  poll();
+}
+initialize().catch(e => setText(el("message"), "初始化界面失败：" + e));

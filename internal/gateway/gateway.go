@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"guestgate/internal/telemetry"
 	"net"
 	"net/netip"
 	"strconv"
@@ -545,7 +546,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	waitingSince := time.Now()
 	var lease netip.Addr
 	p.state.Stats.Server, p.state.Stats.DNS = client.Display(), v.dns.String()
-	sample := trafficSample{at: since}
+	sample := telemetry.Sample{At: since}
 	var probeResult chan dnsrelay.Health
 	startProbe := func() {
 		probeResult = make(chan dnsrelay.Health, 1)
@@ -694,7 +695,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 				}
 				nextLeaseRead = now.Add(3 * time.Second)
 			}
-			p.state.Stats.sample(&sample, now, up, g.downBytes.Load())
+			p.state.Stats.Sample(&sample, now, up, g.downBytes.Load())
 			p.state.Stats.LocalTCPError = ""
 			if detail := route.handler.localTCPError.Load(); detail != nil {
 				p.state.Stats.LocalTCPError = *detail

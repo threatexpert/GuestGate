@@ -164,3 +164,5 @@ details[open]>.config-head::after{transform:rotate(225deg);margin-top:6px}#save-
 .connections-scroll button,.connections-actions button{font-size:12px;padding:4px 9px}
 #connections-status{margin:8px 0}
 #connections-all,.connections-scroll button{color:#8f423a}
+
+.fusion-host .capture-config, .fusion-host .recording-tools {display:none}

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,11 @@ func recorderForTest(t *testing.T) *library {
 	t.Helper()
 	dll := os.Getenv("GUESTGATE_TEST_RECORDER")
 	if dll == "" {
-		dll, _ = filepath.Abs("../../native/recorder/target/release/guestgate_recorder.dll")
+		cpu := "x86_64"
+		if runtime.GOARCH == "arm64" {
+			cpu = "aarch64"
+		}
+		dll, _ = filepath.Abs(filepath.Join("../../native/recorder/target", cpu+"-pc-windows-msvc", "release/guestgate_recorder.dll"))
 		if _, err := os.Stat(dll); os.IsNotExist(err) {
 			t.Skip("build the native recorder first")
 		}

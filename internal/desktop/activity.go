@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"guestgate/internal/gateway"
+	"guestgate/internal/activity"
 )
 
 const activityLimit = 1000
@@ -12,7 +12,7 @@ const activityLimit = 1000
 type ActivityLine struct {
 	ID uint64
 	VM string
-	gateway.ActivityEntry
+	activity.Entry
 }
 
 type activityHistory struct {
@@ -21,7 +21,7 @@ type activityHistory struct {
 	last, count uint64
 }
 
-func (h *activityHistory) append(vm string, entries ...gateway.ActivityEntry) {
+func (h *activityHistory) append(vm string, entries ...activity.Entry) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, entry := range entries {
@@ -32,7 +32,7 @@ func (h *activityHistory) append(vm string, entries ...gateway.ActivityEntry) {
 }
 
 func (h *activityHistory) record(vm, kind, message string) {
-	h.append(vm, gateway.ActivityEntry{Time: time.Now().UnixMilli(), Kind: kind, Message: message})
+	h.append(vm, activity.Entry{Time: time.Now().UnixMilli(), Kind: kind, Message: message})
 }
 
 func (a *App) ActivitySince(after uint64) []ActivityLine {

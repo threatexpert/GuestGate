@@ -11,9 +11,22 @@
 
 ---
 
-GuestGate 运行在 Windows 宿主机上。选一台正在运行的 VMware 虚拟机，填入上游代理地址，就能让虚拟机里的应用通过代理上网，无需逐个设置。你也可以给多台虚拟机指定不同的代理，分别启停。
+GuestGate 为 VMware Workstation（Windows）和 VMware Fusion（macOS）虚拟机提供透明代理。选一台正在运行的虚拟机，填入上游代理地址，就能让虚拟机里的应用通过代理上网，无需逐个设置。
 
 严格隔离模式默认开启。GuestGate 会把虚拟机接入专用网络，阻断对宿主机端口的访问。代理断开或 GuestGate 停止后，虚拟机仍留在这个网络，不会自动切回 NAT 或桥接上网。
+
+## 选择下载包
+
+按运行 GuestGate 的**宿主机**选择 ZIP。文件名中的 `amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
+
+| 宿主机 | 包名后缀 | 适用情况 |
+| --- | --- | --- |
+| Windows x64 | `windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
+| Intel Mac | `macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
+| Apple 芯片 Mac | `macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
+
+Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMware Workstation 系统要求](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
 ![GuestGate 主界面](./UI.png)
 
@@ -26,9 +39,17 @@ GuestGate 运行在 Windows 宿主机上。选一台正在运行的 VMware 虚�
 
 **可靠性闭环：** GuestGate 是虚拟机通往外部的唯一桥梁。无论代理服务停止、程序意外退出还是上游节点故障，桥梁断开即刻彻底断网。
 
-## 快速使用
+## macOS · VMware Fusion
 
-准备一台装有 VMware Workstation 和 WebView2 的 Windows x64 宿主机。虚拟机只配置一个网络适配器，并启用 DHCP 自动获取 IP。
+解压 macOS 包，打开 **GuestGate.app**，选择只配置了一个网卡、使用 DHCP 的虚拟机，填写上游代理地址，点击 **启用隔离网络并代理**，按提示核对出口 IP。DNS 可留空，默认使用 `8.8.8.8`。创建专用网线时，macOS 会请求管理员授权。加密虚拟机可使用 Fusion 记在登录钥匙串中的密码。
+
+严格隔离模式为每台虚拟机创建一对专用虚拟以太网接口（feth）。虚拟机无法直接访问宿主机端口或其他虚拟机。取消勾选严格隔离后，GuestGate 将网卡接入 Fusion 的「专用于我的 Mac」（VMnet1），同网段虚拟机可以互访，也可以访问宿主机对该网络开放的端口。共享模式要求 VMnet1 已启用 DHCP 和宿主机适配器，且宿主机未开启 IP 转发。启停时 GuestGate 按所选网卡的 MAC 设置或移除网关与 DNS，仅重启 VMnet1 的 DHCP 服务。同网段其他虚拟机恰好在此时续租，可能需要重试。
+
+Mac 和 Windows 共用 Wails 界面。就绪后可查看上下行速度、累计流量、上游地址与服务、TCP、UDP 的探测结果。Mac 首次就绪会探测一次，此后可点「探测上游代理」。切换时可先核对新出口 IP。确认后旧连接全部断开，新连接使用新上游，流量累计保留。新上游的健康状态等待手动探测。「查看上游连接」支持筛选、断开单条或全部连接。Mac 版的配置按虚拟机保存在登录钥匙串中。TLS 解密与录制、逐条网络活动日志目前仅在 Windows 版提供。
+
+## Windows 快速使用
+
+在装有兼容的 VMware Workstation、虚拟网络驱动和 WebView2 的 Windows 宿主机上解压对应架构的 ZIP。`GuestGate.exe` 和 `GuestGateRecorder.dll` 需放在同一目录。虚拟机只配置一个网络适配器，并启用 DHCP 自动获取 IP。
 
 1. 启动虚拟机，在宿主机上以管理员身份运行 `GuestGate.exe`。
 2. 在左侧选中虚拟机，填写上游代理地址，例如 `127.0.0.1:1080`。需要认证时可填 `socks5://用户名:密码@主机:端口`。
@@ -60,14 +81,25 @@ DNS 查询默认通过上游代理使用 TCP。只有当前会话的 UDP 探测�
 
 ## 从源码构建
 
-使用 `go.mod` 指定的 Go 版本，并将 GNU windres 加入 PATH。录制模块还需要 Rust 1.88.0（x86_64-pc-windows-msvc）和 MSVC C++ 构建工具。将 ProxyLane 源码放在同级目录 `../ProxyLane`，本版验证的提交为 `f1051151365b98e0c96e4f98a17482807819d1bd`。在项目目录运行以下命令会生成主程序及配套的 `GuestGateRecorder.dll`。
+两个平台都使用 `go.mod` 指定的 Go 版本。双架构打包会在 `dist` 中分别生成带版本号的 `amd64` 和 `arm64` ZIP。
+
+**Windows** 安装 Visual Studio C++ 构建工具（x64 和 ARM64）、Windows SDK 和 Rust 1.88.0 MSVC 工具链。将 LLVM 的工具目录加入 PATH，提供 `clang.exe` 及 `llvm-windres.exe` 或 `llvm-cvtres.exe`。仅构建 x64 时，也可沿用 GNU windres。将 ProxyLane 源码放在同级目录 `../ProxyLane`，本版验证的提交为 `de129bacbc10514c649c92ef335fc37bff36e02d`。
 
 ```powershell
-.\scripts\build-windows.ps1
-go test ./...
+rustup target add --toolchain 1.88.0 x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+.\scripts\build-windows.ps1 -Package
 ```
 
-运行 `.\scripts\build-windows.ps1 -Package` 可在 `dist` 中生成带版本号的 Windows 发布包。
+只构建一个包时使用 `-Package -Architecture amd64` 或 `-Package -Architecture arm64`。开发时运行 `.\scripts\build-windows.ps1`，在项目根目录生成宿主架构的 EXE 和录制 DLL。
+
+**macOS** 安装含 Swift、Clang 和 macOS SDK 的 Xcode 命令行工具，在 Mac 上运行以下命令。默认构建 Intel 和 Apple 芯片两个应用包。构建脚本会校验主程序和所有辅助程序的架构及应用签名。
+
+```sh
+sh scripts/build-macos.sh                 # 两种架构
+sh scripts/build-macos.sh dist arm64      # 仅 Apple 芯片；Intel 使用 amd64
+```
+
+默认使用本地签名，可通过 `CODESIGN_IDENTITY` 指定签名身份。
 
 ## 许可证
 

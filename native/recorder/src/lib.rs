@@ -1,4 +1,4 @@
-//! Narrow Windows x64 ABI over ProxyLane's per-recording runtime. A tap owns an Arc
+//! Narrow 64-bit Windows ABI over ProxyLane's per-recording runtime. A tap owns an Arc
 //! to its runtime. GuestGate serializes calls and releases taps before finalizing.
 use proxylane_mitm::protocol::{Runtime, Tap};
 use proxylane_protocol::{cache::CacheConfig, recording::RecordingConfig, Connection};

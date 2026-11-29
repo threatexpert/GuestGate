@@ -6,7 +6,7 @@
     const row = document.createElement("div");
     row.className = "log-line";
     row.dataset.kind = entry.Kind;
-    const key = entry.VM.toLowerCase(), vm = machines.get(key)?.vm;
+    const key = vmKey(entry.VM), vm = machines.get(key)?.vm;
     const source = vm?.Name || entry.VM.split(/[\\/]/).pop() || "GuestGate";
     const timestamp = new Date(entry.Time).toLocaleTimeString("zh-CN", {hour12:false});
     for (const text of [timestamp, source, entry.Kind, entry.Kind === "录制" ? displayPath(entry.Message) : entry.Message]) {
