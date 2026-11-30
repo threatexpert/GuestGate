@@ -215,7 +215,10 @@ details[open]>.config-head::after{transform:rotate(225deg);margin-top:6px}#save-
 
 #exit-local-risk{margin-top:14px;padding-top:12px;border-top:1px solid #d7e2df}
 #exit-local-title{font-size:14px}
-#exit-port-help{cursor:help;font-weight:normal;text-decoration:underline}
+.exit-local-heading{position:relative}
+#exit-port-help{cursor:help;font-weight:normal;text-decoration:underline;white-space:nowrap}
+#exit-port-tip{display:none;position:absolute;z-index:1;right:0;bottom:100%;width:min(100%,320px);padding:8px 12px;border-radius:6px;background:#253f4b;color:white;font-size:13px;box-shadow:0 2px 8px #16332e33}
+.exit-local-heading:has(#exit-port-help:is(:hover,:focus-visible)) #exit-port-tip,#exit-port-tip:hover{display:block}
 #exit-local-risk dl{margin:6px 0 0}
 #exit-local-risk dl>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:5px 0;font-size:13px}
 #exit-local-risk dt{overflow-wrap:anywhere}
