@@ -103,16 +103,25 @@ jobs:
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           files=(GuestGate-"${TAG}"-{windows,macos}-{amd64,arm64}.zip)
-          for file in "${files[@]}"; do test -s "$file"; done
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then echo "::error::Missing or empty build artifact: $file"; exit 1; fi
+          done
           tag_commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
           build_commit=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .sha)
-          test -n "$tag_commit" && test "$tag_commit" = "$build_commit"
+          if [[ -z "$tag_commit" || "$tag_commit" != "$build_commit" ]]; then
+            echo "::error::Tag $TAG points to $tag_commit, but this run built $build_commit"
+            exit 1
+          fi
           if ! gh release view "$TAG" --json isDraft > release.json; then
             gh release create "$TAG" --verify-tag --draft --title "GuestGate $TAG" --generate-notes
           elif jq -e '.isDraft == false' release.json >/dev/null; then
-            # A rerun of a published tag succeeds only if all expected assets exist.
+            # The release may have been published before this tag build finished.
             gh release view "$TAG" --json assets --jq '.assets[].name' > published.txt
-            for file in "${files[@]}"; do grep -Fxq "$file" published.txt; done
+            missing=()
+            for file in "${files[@]}"; do
+              if ! grep -Fxq "$file" published.txt; then missing+=("$file"); fi
+            done
+            if (( ${#missing[@]} )); then gh release upload "$TAG" "${missing[@]}"; fi
             exit 0
           fi
           gh release upload "$TAG" "${files[@]}" --clobber
