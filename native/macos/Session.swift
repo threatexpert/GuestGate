@@ -121,7 +121,7 @@ final class FusionSession {
             lock.lock();child=nil;control=nil;lock.unlock()
         }
         try check()
-        var cfg=["VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns.isEmpty ? "8.8.8.8" : dns]
+        var cfg=["VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)
         try config.fileHandleForWriting.write(contentsOf:json)
@@ -164,11 +164,11 @@ final class FusionSession {
                         } catch {self.networkChanged("无法复核 Fusion 网卡，代理会话已停止")}
                     }
                     monitor=timer;timer.resume()
-                    report(4,"等待客户机接入 · 网关 \(fields[1]) · DNS \(fields[3])",iface)
+                    report(4,"等待虚拟机接入 · 网关 \(fields[1]) · DNS \(fields[3])",iface)
                 } else if attached && line.hasPrefix("LEASE ") {
-                    report(4,"已下发 DHCP · 客户机 \(line.dropFirst(6))",iface)
+                    report(4,"已通过 DHCP 为虚拟机分配 IP 地址 \(line.dropFirst(6))",iface)
                 } else if attached && line=="ONLINE" {
-                    report(5,"已收到客户机流量",iface)
+                    report(5,"已收到虚拟机流量",iface)
                 }
             }
             if pending.count>65536 {throw Failure("网关状态数据无效")}

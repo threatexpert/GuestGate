@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNetworkSelection(t *testing.T) {
@@ -35,6 +36,54 @@ func TestNetworkSelection(t *testing.T) {
 		v, err = readVM(path, nets)
 		if err != nil || v.Reason == "" {
 			t.Fatal("multiple NICs accepted")
+		}
+	}
+}
+
+func TestMachinePreviewPrecedesNetworkCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.vmx")
+	vmx := "displayName = \"sample\"\nethernet0.present = \"TRUE\"\nethernet0.connectionType = \"nat\"\nethernet0.generatedAddress = \"00:0c:29:00:00:01\"\n"
+	if err := os.WriteFile(path, []byte(vmx), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fail := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		networkStarted, previewSent := make(chan struct{}), make(chan struct{})
+		run := func(_ string, args ...string) (string, error) {
+			switch args[0] {
+			case "list":
+				select {
+				case <-networkStarted:
+					return path, nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			case "listHostNetworks":
+				close(networkStarted)
+				select {
+				case <-previewSent:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				if fail {
+					return "", fmt.Errorf("network inventory unavailable")
+				}
+				return "0 vmnet1 hostOnly true 192.168.7.0 255.255.255.0", nil
+			}
+			return "", fmt.Errorf("unexpected command %v", args)
+		}
+		var preview []VM
+		checked, err := inspectMachines("vmrun", run, func(vms []VM) { preview = vms; close(previewSent) })
+		cancel()
+		if len(preview) != 1 || preview[0].Name != "sample" || preview[0].CurrentNetwork != "NAT" || preview[0].subnet.IsValid() {
+			t.Fatalf("invalid preview: %+v", preview)
+		}
+		if fail {
+			if err == nil || checked != nil {
+				t.Fatal("network failure returned eligible machines")
+			}
+		} else if err != nil || len(checked) != 1 || !checked[0].NeedsSwitch || !checked[0].subnet.IsValid() {
+			t.Fatalf("validation failed: %v, %+v", err, checked)
 		}
 	}
 }

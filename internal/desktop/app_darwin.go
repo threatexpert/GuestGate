@@ -169,9 +169,9 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, rest string, allow bool) err
 	if err != nil {
 		return err
 	}
-	dns = strings.TrimSpace(dns)
-	if dns == "" {
-		dns = "8.8.8.8"
+	dns, err = desktopDNS(dns)
+	if err != nil {
+		return err
 	}
 	ip, err := netip.ParseAddr(dns)
 	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() {
@@ -191,15 +191,10 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, rest string, allow bool) err
 		return err
 	}
 	if p == nil || !p.SkipExitConfirmation {
-		info, err := lookupExit(ctx, proxy)
-		if err != nil {
+		approved, err := a.checkExit(ctx, vm, proxy, client.Display(), false, nil)
+		if err != nil || !approved {
 			return err
 		}
-		ok, err := a.awaitExit(ctx, vm, client.Display(), info)
-		if !ok || err != nil {
-			return err
-		}
-		a.activity.record(vm, "GuestGate", "已确认出口 "+info.IP+" · "+info.Location)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

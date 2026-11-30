@@ -3,7 +3,10 @@
 package desktop
 
 import (
+	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
+	"guestgate/internal/gateway"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,9 +16,51 @@ import (
 	"guestgate/internal/capture"
 )
 
-func (*App) HostCANeedsUpgrade() (bool, error) { return capture.HostCANeedsUpgrade() }
-func (*App) ExportHostCA(approveUpgrade bool) (string, error) {
-	path, err := capture.ExportCA(approveUpgrade)
+func (*App) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
+func (a *App) publicCA(approve bool) (capture.PublicCertificate, error) {
+	var result capture.PublicCertificate
+	if der := capture.CachedPublicCA(); len(der) > 0 {
+		result.DER = der
+		return result, nil
+	}
+	if a.Elevated() {
+		err := (capture.MachineCertificate{}).Public(approve, &result)
+		return result, err
+	}
+	a.mu.Lock()
+	var vm, session string
+	for key, s := range a.states {
+		if s.Phase == "ready" {
+			vm, session = key, s.SessionID
+			break
+		}
+	}
+	a.mu.Unlock()
+	if session != "" {
+		reply, err := a.liveCommand(gateway.WorkerCommand{Action: "public-ca", SessionID: session, ApproveCA: approve, Config: gateway.Config{VM: vm}})
+		return reply.Certificate, err
+	}
+	client, err := gateway.StartMachineClient("public-ca")
+	if err != nil {
+		return result, err
+	}
+	defer client.Close()
+	err = client.Call("Certificate.Public", approve, &result)
+	return result, err
+}
+func (a *App) HostCANeedsUpgrade() (bool, error) {
+	result, err := a.publicCA(false)
+	return result.NeedsUpgrade, err
+}
+func (a *App) ExportHostCA(approve bool) (string, error) {
+	result, err := a.publicCA(approve)
+	if err != nil {
+		return "", err
+	}
+	if result.NeedsUpgrade {
+		return "", errors.New("请先确认升级宿主机 CA")
+	}
+	path, err := capture.ExportPublicCA(result.DER)
 	if err != nil {
 		return "", err
 	}

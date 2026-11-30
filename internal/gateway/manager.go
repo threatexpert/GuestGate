@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/rpc"
 	"os"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type sessionControl struct {
 }
 
 type manager struct {
+	system   *rpc.Client
 	mu       sync.Mutex
 	sessions map[string]sessionControl
 	lock     windows.Handle
@@ -37,6 +39,7 @@ type manager struct {
 }
 
 type WorkerCommand struct {
+	ApproveCA    bool
 	Action       string
 	RequestID    uint64
 	SessionID    string
@@ -46,8 +49,9 @@ type WorkerCommand struct {
 	Config
 }
 type ControlResult struct {
-	Error string
-	Page  *upstream.ConnectionPage
+	Certificate capture.PublicCertificate
+	Error       string
+	Page        *upstream.ConnectionPage
 }
 type liveCommand struct {
 	WorkerCommand
@@ -74,21 +78,17 @@ func (m *manager) start(cfg Config, report func(VMState, []ActivityEntry)) {
 		return
 	}
 	if len(m.sessions) == 0 {
-		name, _ := windows.UTF16PtrFromString(`Global\GuestGate-VMware-DHCP`)
-		lock, err := windows.CreateMutex(nil, false, name)
+		var err error
+		if m.system != nil {
+			err = m.system.Call("Network.Acquire", true, new(bool))
+		} else {
+			m.lock, err = acquireNetworkLock()
+		}
 		if err != nil {
-			if lock != 0 {
-				windows.CloseHandle(lock)
-			}
 			m.mu.Unlock()
-			message := "无法取得 VMware 配置锁：" + err.Error()
-			if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-				message = "已有另一个 GuestGate 窗口正在管理网络，请在同一窗口启用多台虚拟机"
-			}
-			p.report(p.state.Finished(errors.New(message), false))
+			p.report(p.state.Finished(err, false))
 			return
 		}
-		m.lock = lock
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	probe := make(chan struct{}, 1)
@@ -110,8 +110,14 @@ func (m *manager) start(cfg Config, report func(VMState, []ActivityEntry)) {
 			cmd.reply(ControlResult{Error: "代理会话已结束"})
 		}
 		if len(m.sessions) == 0 {
-			windows.CloseHandle(m.lock)
-			m.lock = 0
+			if m.system != nil {
+				unlock := m.system.Call("Network.Release", true, new(bool))
+				err = errors.Join(err, unlock)
+				p.cleanupErr = errors.Join(p.cleanupErr, unlock)
+			} else {
+				windows.CloseHandle(m.lock)
+				m.lock = 0
+			}
 		}
 		p.report(p.state.Finished(err, stopped && p.cleanupErr == nil && (err == nil || errors.Is(err, context.Canceled))))
 		m.mu.Unlock()
@@ -159,6 +165,7 @@ func (m *manager) prepare(ctx context.Context, cfg Config, p *setupProgress) (VM
 		if !strings.EqualFold(v.Path, cfg.VM) {
 			continue
 		}
+		v.system = m.system
 		if v.Reason != "" {
 			return v, "", errors.New(v.Reason)
 		}
@@ -270,7 +277,7 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 		}
 	}()
 	if cfg.RecordTraffic {
-		recorder, err := capture.Start(cfg.VM, cfg.RecordingRoot)
+		recorder, err := capture.StartWithSystem(cfg.VM, cfg.RecordingRoot, m.system)
 		if err != nil {
 			return err
 		}
@@ -290,24 +297,119 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 }
 
 func ServeManager(in io.Reader, out io.Writer) error {
+	return serveManager(in, out, windows.GetCurrentProcessToken().IsElevated(), func() (*rpc.Client, error) { return StartMachineClient("network") })
+}
+func serveManager(in io.Reader, out io.Writer, elevated bool, authorize func() (*rpc.Client, error)) error {
 	var m manager
-	defer m.shutdown()
+	defer func() {
+		m.shutdown()
+		if m.system != nil {
+			m.system.Close()
+		}
+	}()
 	var output sync.Mutex
 	enc := json.NewEncoder(out)
-	scan := bufio.NewScanner(in)
-	for scan.Scan() {
+	done := make(chan struct{})
+	defer close(done)
+	commands := make(chan WorkerCommand)
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(commands)
+		scan := bufio.NewScanner(in)
+		for scan.Scan() {
+			var cmd WorkerCommand
+			if err := json.Unmarshal(scan.Bytes(), &cmd); err != nil {
+				readErr <- err
+				return
+			}
+			select {
+			case commands <- cmd:
+			case <-done:
+				return
+			}
+		}
+		readErr <- scan.Err()
+	}()
+	emit := func(vm string, s VMState, b []ActivityEntry) {
+		output.Lock()
+		defer output.Unlock()
+		_ = enc.Encode(WorkerEvent{VM: vm, State: s, Activity: b})
+	}
+	start := func(c Config) { m.start(c, func(s VMState, b []ActivityEntry) { emit(c.VM, s, b) }) }
+	type authResult struct {
+		client *rpc.Client
+		err    error
+	}
+	var authorization chan authResult
+	waiting := make(map[string]Config)
+	for {
 		var cmd WorkerCommand
-		if err := json.Unmarshal(scan.Bytes(), &cmd); err != nil {
-			return err
+		select {
+		case result := <-authorization:
+			authorization = nil
+			if len(waiting) == 0 {
+				if result.client != nil {
+					result.client.Close()
+				}
+				continue
+			}
+			m.system = result.client
+			for k, c := range waiting {
+				delete(waiting, k)
+				if result.err != nil {
+					emit(c.VM, InitialState().Finished(result.err, false), nil)
+				} else {
+					start(c)
+				}
+			}
+			continue
+		case c, ok := <-commands:
+			if !ok {
+				return <-readErr
+			}
+			cmd = c
 		}
 		switch cmd.Action {
 		case "start":
-			vm := cmd.VM
-			m.start(cmd.Config, func(s VMState, activity []ActivityEntry) {
-				output.Lock()
-				defer output.Unlock()
-				_ = enc.Encode(WorkerEvent{VM: vm, State: s, Activity: activity})
-			})
+			if elevated || m.system != nil {
+				start(cmd.Config)
+				continue
+			}
+			waiting[strings.ToLower(cmd.VM)] = cmd.Config
+			state := InitialState()
+			state.Status = "等待 Windows 授权配置 VMware 网络"
+			state.Steps[0].Detail = state.Status
+			emit(cmd.VM, state, nil)
+			if authorization == nil {
+				ch := make(chan authResult)
+				authorization = ch
+				go func() {
+					client, err := authorize()
+					select {
+					case ch <- authResult{client, err}:
+					case <-done:
+						if client != nil {
+							client.Close()
+						}
+					}
+				}()
+			}
+		case "public-ca":
+			var r ControlResult
+			var err error
+			if m.system != nil {
+				err = m.system.Call("Certificate.Public", cmd.ApproveCA, &r.Certificate)
+			} else if windows.GetCurrentProcessToken().IsElevated() {
+				err = (capture.MachineCertificate{}).Public(cmd.ApproveCA, &r.Certificate)
+			} else {
+				err = errors.New("网关授权已释放")
+			}
+			if err != nil {
+				r.Error = err.Error()
+			}
+			output.Lock()
+			_ = enc.Encode(WorkerEvent{RequestID: cmd.RequestID, Reply: &r})
+			output.Unlock()
 		case "connections", "disconnect-one", "disconnect", "switch", "record":
 			command := cmd
 			reply := func(res ControlResult) {
@@ -328,14 +430,18 @@ func ServeManager(in io.Reader, out io.Writer) error {
 			}
 			m.mu.Unlock()
 		case "stop":
-			m.stop(cmd.VM)
+			if c, ok := waiting[strings.ToLower(cmd.VM)]; ok {
+				delete(waiting, strings.ToLower(cmd.VM))
+				emit(c.VM, InitialState().Finished(nil, true), nil)
+			} else {
+				m.stop(cmd.VM)
+			}
 		case "probe":
 			m.probe(cmd.VM)
 		default:
 			return errors.New("未知网关指令")
 		}
 	}
-	return scan.Err()
 }
 
 // Keep the original single-session worker pipe available for existing callers.

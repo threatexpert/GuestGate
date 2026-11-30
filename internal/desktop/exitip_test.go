@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"guestgate/internal/settings"
+	"guestgate/internal/upstream"
 	"io"
 	"net"
 	"net/http"
@@ -66,14 +68,16 @@ func TestExitConfirmationGatesStart(t *testing.T) {
 	}
 }
 
-func TestExitIPAndLocationRequired(t *testing.T) {
+func TestExitIPAndLocationParsing(t *testing.T) {
 	for _, tc := range []struct{ body, location string }{
 		{`{"success":true,"ip":"8.8.8.8","country":"美国","region":"加州","city":"山景城"}`, "美国 · 加州 · 山景城"},
 		{`{"ip":"8.8.4.4","country":"Japan","cc":"JP"}`, "Japan"},
+		{"8.8.4.4\n", "归属地未知"},
+		{`{"data":{"ip":"8.8.4.4","country":"Japan"}}`, "Japan"},
 		{`{"ip":"8.8.4.4","country":"United States","region_name":"Virginia","city":"Boydton"}`, "United States · Virginia · Boydton"},
 		{`{"ip":"8.8.4.4","country":"MY","region":"Kuala Lumpur","city":"Kuala Lumpur"}`, "MY · Kuala Lumpur"},
 		{`{"ip":"192.168.1.1","country":"美国"}`, ""},
-		{`{"ip":"8.8.8.8","country":"Unknown","cc":"XX"}`, ""},
+		{`{"ip":"8.8.8.8","country":"Unknown","cc":"XX"}`, "归属地未知"},
 		{`{"success":false,"ip":"8.8.8.8","country":"US"}`, ""},
 	} {
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.body) }))
@@ -112,49 +116,13 @@ func TestClosingWindowCancelsPendingExitConfirmation(t *testing.T) {
 	}
 }
 
-func TestFirstValidExitCancelsSlowerLookup(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	started, stopped, invalid := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/slow":
-			close(started)
-			<-r.Context().Done()
-			close(stopped)
-		case "/invalid":
-			io.WriteString(w, `{"ip":"127.0.0.1","country":"Unknown"}`)
-			close(invalid)
-		case "/valid":
-			for _, signal := range []chan struct{}{started, invalid} {
-				select {
-				case <-signal:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			io.WriteString(w, `{"ip":"8.8.4.4","country":"Japan"}`)
-		}
-	}))
-	defer s.Close()
-	info, err := firstExit(ctx, s.Client(), []string{s.URL + "/slow", s.URL + "/invalid", s.URL + "/valid"})
-	if err != nil || info.IP != "8.8.4.4" {
-		t.Fatalf("result %+v, %v", info, err)
-	}
-	select {
-	case <-stopped:
-	case <-ctx.Done():
-		t.Fatal("slow request not canceled")
-	}
-}
-
 func TestAllExitLookupsUseSOCKS(t *testing.T) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	targets := make(chan string, 4)
+	targets := make(chan string, 6)
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -181,7 +149,17 @@ func TestAllExitLookupsUseSOCKS(t *testing.T) {
 			}()
 		}
 	}()
-	_, err = lookupExit(t.Context(), "socks5://test:secret@"+l.Addr().String())
+	up, err := upstream.Parse("socks5://test:secret@" + l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan exitEvent, 8)
+	surveyExits(t.Context(), up, settings.Defaults(), events)
+	for e := range events {
+		if e.err != nil {
+			err = e.err
+		}
+	}
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatal("expected redacted lookup failure")
 	}
@@ -190,7 +168,11 @@ func TestAllExitLookupsUseSOCKS(t *testing.T) {
 	for target := range targets {
 		counts[target]++
 	}
-	for _, want := range []string{"ipwho.is", "api.myip.com", "ifconfig.co", "ipinfo.io"} {
+	wantHosts := []string{"ipwho.is", "ifconfig.co", "ipinfo.io", "whois.pconline.com.cn", "ip.ustc.edu.cn"}
+	if len(counts) != len(wantHosts) {
+		t.Fatalf("unexpected SOCKS targets: %v", counts)
+	}
+	for _, want := range wantHosts {
 		if counts[want] != 1 {
 			t.Fatalf("expected one SOCKS request for %s, got %v", want, counts)
 		}

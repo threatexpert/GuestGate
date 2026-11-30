@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"guestgate/internal/settings"
 )
 
 type Config struct {
@@ -13,7 +15,7 @@ type Config struct {
 	RecordingRoot                string
 }
 
-const DefaultDNS = "8.8.8.8"
+const DefaultDNS = settings.DefaultDNS
 
 func DNSAddress(raw string) (netip.Addr, error) {
 	raw = strings.TrimSpace(raw)

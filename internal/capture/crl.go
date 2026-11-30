@@ -26,6 +26,14 @@ func (a *authority) revocationList(now time.Time) ([]byte, error) {
 	if a.crlHour.Equal(hour) {
 		return a.crlDER, nil
 	}
+	if a.system != nil {
+		var der []byte
+		if err := a.system.Call("Certificate.CRL", false, &der); err != nil {
+			return nil, err
+		}
+		a.crlHour, a.crlDER = hour, der
+		return der, nil
+	}
 	next := hour.Add(24 * time.Hour)
 	if next.After(a.cert.NotAfter) {
 		next = a.cert.NotAfter

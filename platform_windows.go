@@ -10,6 +10,7 @@ import (
 	"guestgate/internal/desktop"
 	"guestgate/internal/gateway"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -27,14 +28,10 @@ func platformLaunch() bool {
 		}
 		return false
 	}
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		exe, e := os.Executable()
-		if e != nil {
-			return false
+	if len(os.Args) > 1 && os.Args[1] == "--machine" {
+		if err := gateway.ServeMachine(os.Args[2:]); err != nil {
+			os.Exit(1)
 		}
-		file, _ := windows.UTF16PtrFromString(exe)
-		verb, _ := windows.UTF16PtrFromString("runas")
-		windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
 		return false
 	}
 	return true
@@ -45,5 +42,12 @@ func platformWindow(o *options.App) {
 	var firstShow sync.Once
 	o.Width, o.Height, o.StartHidden = 640, 440, true
 	o.Windows = &winoptions.Options{WindowClassName: class}
+	// Previous versions ran WebView2 elevated. Keep its profile and locks
+	// separate when a standard user opens the new UI.
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		if dir, err := os.UserCacheDir(); err == nil {
+			o.Windows.WebviewUserDataPath = filepath.Join(dir, "GuestGate", "WebView2")
+		}
+	}
 	o.OnDomReady = func(ctx context.Context) { firstShow.Do(func() { desktop.ShowStartupWindow(ctx, class) }) }
 }

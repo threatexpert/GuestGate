@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/rpc"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +24,7 @@ import (
 type nicBinding struct{ network, mac string }
 
 type VM struct {
+	system                                           *rpc.Client
 	Encrypted                                        bool
 	credentialGUID                                   string
 	vmPassword                                       string
@@ -163,27 +166,32 @@ func renewLink(v VM) error {
 }
 
 func Machines() ([]VM, error) {
-	vmrun, e := workstation.VMRun()
-	if e != nil {
-		return nil, e
+	return MachinesWithPreview(nil)
+}
+
+func MachinesWithPreview(preview func([]VM)) ([]VM, error) {
+	vmrun, err := workstation.VMRun()
+	if err != nil {
+		return nil, err
 	}
-	nets, e := command(vmrun, "listHostNetworks")
-	if e != nil {
-		return nil, e
+	return inspectMachines(vmrun, command, preview)
+}
+
+func inspectMachines(vmrun string, run func(string, ...string) (string, error), preview func([]VM)) ([]VM, error) {
+	// Each inventory comes from one vmrun invocation. Only the running VM list
+	// is needed to show names; network eligibility depends on both results.
+	type networkResult struct {
+		listing string
+		err     error
 	}
-	eligible := map[string]netip.Prefix{}
-	for _, s := range strings.Split(nets, "\n") {
-		f := strings.Fields(s)
-		if len(f) != 6 || !strings.EqualFold(f[2], "hostOnly") || f[3] != "true" {
-			continue
-		}
-		if prefix, ok := vmnetPrefix(f[4], f[5]); ok {
-			eligible[strings.ToLower(f[1])] = prefix
-		}
-	}
-	listing, e := command(vmrun, "list")
-	if e != nil {
-		return nil, e
+	networks := make(chan networkResult, 1)
+	go func() {
+		text, err := run(vmrun, "listHostNetworks")
+		networks <- networkResult{text, err}
+	}()
+	listing, err := run(vmrun, "list")
+	if err != nil {
+		return nil, err
 	}
 	restConfigured := needsRESTPassword()
 	out := []VM{}
@@ -192,7 +200,7 @@ func Machines() ([]VM, error) {
 		if !strings.HasSuffix(strings.ToLower(path), ".vmx") {
 			continue
 		}
-		v, err := readVM(path, eligible)
+		v, err := readVMConfig(path)
 		if err != nil {
 			return nil, err
 		}
@@ -200,6 +208,27 @@ func Machines() ([]VM, error) {
 		v.RESTConfigured = restConfigured
 		v.IsOwnNetwork = isOwnVMnet(v)
 		out = append(out, v)
+	}
+	if preview != nil {
+		preview(slices.Clone(out))
+	}
+	network := <-networks
+	if network.err != nil {
+		return nil, fmt.Errorf("虚拟网络检查失败：%w", network.err)
+	}
+	eligible := map[string]netip.Prefix{}
+	for _, s := range strings.Split(network.listing, "\n") {
+		f := strings.Fields(s)
+		if len(f) != 6 || !strings.EqualFold(f[2], "hostOnly") || f[3] != "true" {
+			continue
+		}
+		if prefix, ok := vmnetPrefix(f[4], f[5]); ok {
+			eligible[strings.ToLower(f[1])] = prefix
+		}
+	}
+	for i := range out {
+		out[i].applyNetwork(eligible)
+		out[i].NeedsRESTPassword = out[i].NeedsSwitch && restConfigured
 	}
 	owners := make(map[nicBinding]int)
 	for _, v := range out {
@@ -220,7 +249,7 @@ func Machines() ([]VM, error) {
 	return out, nil
 }
 
-func readVM(path string, eligible map[string]netip.Prefix) (VM, error) {
+func readVMConfig(path string) (VM, error) {
 	v := VM{Path: path, Name: filepath.Base(path)}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -270,12 +299,6 @@ func readVM(path string, eligible map[string]netip.Prefix) (VM, error) {
 		}
 		v.bindings = append(v.bindings, nicBinding{v.CurrentNetwork, strings.ToLower(v.MAC)})
 	}
-	v.Network = v.CurrentNetwork
-	if !eligible[v.Network].IsValid() {
-		v.Network = "vmnet1"
-		v.NeedsSwitch = true
-	}
-	v.subnet = eligible[v.Network]
 	switch {
 	case count == 0 && v.Encrypted:
 		v.Reason = "加密虚拟机的配置中未找到可核实的网络适配器，无法确认隔离条件"
@@ -287,9 +310,27 @@ func readVM(path string, eligible map[string]netip.Prefix) (VM, error) {
 			v.Reason = "无法读取虚拟网卡 MAC"
 		}
 	}
+	return v, nil
+}
+
+func (v *VM) applyNetwork(eligible map[string]netip.Prefix) {
+	v.Network = v.CurrentNetwork
+	if !eligible[v.Network].IsValid() {
+		v.Network = "vmnet1"
+		v.NeedsSwitch = true
+	}
+	v.subnet = eligible[v.Network]
 	if !v.subnet.IsValid() {
 		v.SharedReason = "默认 VMnet1 不可用，需要启用 DHCP 的 IPv4 仅主机网络（Host-only）"
 	}
+}
+
+func readVM(path string, eligible map[string]netip.Prefix) (VM, error) {
+	v, err := readVMConfig(path)
+	if err != nil {
+		return v, err
+	}
+	v.applyNetwork(eligible)
 	if v.NeedsSwitch {
 		v.NeedsRESTPassword = needsRESTPassword()
 	}

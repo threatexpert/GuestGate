@@ -18,7 +18,8 @@ const stepIcons = {
   unrun:     {label:"未执行", path:"M10 4a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"}
 };
 let selected = "", states = {}, refreshBusy = false, stateRequest = 0;
-let hasMachineList = false;
+let hasMachineList = false, refreshRequest = 0, refreshQueued = false;
+let networkNotice = "";
 let activeOnly = false, formMode = "";
 
 const proxyEditor = createProxyEditor(fields.proxy, el("proxy-eye"), value => {
@@ -46,8 +47,12 @@ function setLiveText(node, text) {
   if (node.textContent !== text && !hasSelectedText(node)) node.textContent = text;
 }
 
+let needsElevation = false;
 function paintForm(fill = false) {
   const row = machines.get(selected);
+  el("network-check").hidden = !row || !networkNotice;
+  setText(el("network-check"), networkNotice);
+  el("network").hidden = !!networkNotice;
   el("config").hidden = !row;
   if (!row) return;
   const vm = row.vm, state = states[row.key];
@@ -63,7 +68,7 @@ function paintForm(fill = false) {
   el("encrypted-note").hidden = !vm.Encrypted;
   const isolated = !row.prefs.AllowHostAccess;
   const switching = vm.NeedsSwitch;
-  const needsREST = isolated ? vm.RESTConfigured && !vm.IsOwnNetwork : vm.NeedsRESTPassword;
+  const needsREST = !networkNotice && (isolated ? vm.RESTConfigured && !vm.IsOwnNetwork : vm.NeedsRESTPassword);
   const problem = vm.Reason || (!isolated && vm.SharedReason);
   const isolatedNetwork = state?.Running && state.IsolatedNetwork || (vm.IsOwnNetwork && vm.CurrentNetwork);
   setText(el("network"), isolated ? (isolatedNetwork ? "专用隔离网络 · "+isolatedNetwork : "启用时将网卡从 "+vm.CurrentNetwork+" 切换到专用隔离网络，上网必须通过代理。") : switching
@@ -88,16 +93,34 @@ function paintForm(fill = false) {
   setText(el("save-state"), row.saveStatus);
   setText(el("problem"), row.error || problem || "");
   const start = el("start");
+  el("uac-note").hidden = !needsElevation || Object.values(states).some(s => s.Running);
   start.hidden = !!state?.Running;
-  start.disabled = !!(locked || problem || !row.prefs.Proxy.trim() || (needsREST && !row.prefs.RESTPassword));
-  const startLabel = state?.Running ? phaseNames[state.Phase] : isolated ? "启用隔离网络并代理" : switching ? "切换到仅主机网络并启用代理" : "启用代理";
+  start.disabled = !!(locked || networkNotice || problem || !row.prefs.Proxy.trim() || (needsREST && !row.prefs.RESTPassword));
+  const startLabel = state?.Running ? phaseNames[state.Phase] : networkNotice ? "启用代理" : isolated ? "启用隔离网络并代理" : switching ? "切换到仅主机网络并启用代理" : "启用代理";
   setText(start, row.busy && !state?.Running && !row.prefs.SkipExitConfirmation ? "正在确认出口 IP…" : startLabel);
 }
+
+let activePage = "vm-page";
+function showPage(id) {
+  const changed = activePage !== id;
+  activePage = id;
+  for (const page of ["vm-page", "global-settings", "about-page"]) el(page).hidden = page !== id;
+  for (const button of document.querySelectorAll(".sidebar-pages button")) {
+    if (button.getAttribute("aria-controls") === id) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  for (const [key, row] of machines) {
+    row.tile.setAttribute("aria-pressed", String(id === "vm-page" && key === selected));
+  }
+  if (changed) document.querySelector(".page-content").scrollTop = 0;
+  return changed;
+}
+el("open-about").onclick = () => showPage("about-page");
 
 function choose(key) {
   proxyEditor.set("");
   selected = key;
-  for (const [k,r] of machines) r.tile.setAttribute("aria-pressed",String(k===key));
+  for (const [k,r] of machines) r.tile.setAttribute("aria-pressed",String(activePage === "vm-page" && k === key));
   paintForm(true);
   drawSessions();
 }
@@ -144,7 +167,12 @@ function add(vm,key) {
   const row={vm,key,tile,present:true,loaded:false,busy:false,error:"",saveStatus:"",
     prefs:{Proxy:"",DNS:"",RESTPassword:"",AllowHostAccess:false},saves:Promise.resolve(),revision:0};
   machines.set(key,row);
-  tile.onclick=()=>choose(key);
+  tile.onclick=()=>{
+    const changedVM = selected !== key;
+    choose(key);
+    showPage("vm-page");
+    if (changedVM) document.querySelector(".page-content").scrollTop = 0;
+  };
   el("machines").append(tile);
   load(row);
   return row;
@@ -292,7 +320,7 @@ function drawSessions() {
       }
       setText(node.children[1], step.Title);
       let plannedSwitch = "";
-      if (!fusionHost && i === 1 && vm && step.State === "pending" && (row.prefs.AllowHostAccess ? vm.NeedsSwitch : !vm.IsOwnNetwork)) {
+      if (!fusionHost && !networkNotice && i === 1 && vm && step.State === "pending" && (row.prefs.AllowHostAccess ? vm.NeedsSwitch : !vm.IsOwnNetwork)) {
         const current = (vm.CurrentNetwork || "当前网络").replace(/^vmnet/i, "VMnet");
         const target = row.prefs.AllowHostAccess ? "共享仅主机网络（VMnet1）" : "专用隔离网络";
         plannedSwitch = "将把虚拟机网卡从 " + current + " 切换到" + target + "。";
@@ -405,44 +433,73 @@ form.onsubmit=async event=>{
   row.busy=true;row.error="";paintForm();
   try {
     await save(row);
+    // A refresh may invalidate this machine while its profile is being saved.
+    if (networkNotice || !row.present || row.vm.Reason || (row.prefs.AllowHostAccess && row.vm.SharedReason)) return;
     await api.StartVMWithHostAccess(row.vm.Path,row.prefs.Proxy,row.prefs.DNS,row.prefs.RESTPassword,!!row.prefs.AllowHostAccess);
     await updateStates();
-    cards.get(row.key)?.scrollIntoView({block:"nearest"});
+    if (activePage === "vm-page" && selected === row.key) cards.get(row.key)?.scrollIntoView({block:"nearest"});
   } catch(e){row.error=String(e);}
   finally {row.busy=false;paintForm();}
 };
 
+function showMachineList(vms) {
+  const message=el("message");
+  const found=new Set();
+  for (const vm of vms || []) {
+    const key=vmKey(vm.Path);found.add(key);
+    const row=machines.get(key) || add(vm,key);
+    row.vm=vm;row.present=true;
+    if (!row.loaded && row.error) {row.error="";load(row);}
+  }
+  for (const row of machines.values()) row.present=found.has(row.key);
+  hasMachineList=true;
+  drawTiles();paintForm();drawSessions();
+  message.dataset.state=found.size ? "ready" : "empty";
+  message.textContent=found.size ? "" : "没有运行中的虚拟机。请在 VMware 中启动后刷新。";
+  el("machines").setAttribute("aria-busy","false");
+}
+
+window.runtime.EventsOn("guestgate:running-machines", (request, vms) => {
+  if (request === refreshRequest && refreshBusy) showMachineList(vms);
+});
+
 async function refresh() {
-  if (refreshBusy) return;
+  if (refreshBusy) {
+    refreshQueued=true;
+    return;
+  }
+  const request=++refreshRequest;
   const button=el("refresh"), message=el("message"), list=el("machines");
   refreshBusy=button.disabled=true;
+  if (!fusionHost) {
+    networkNotice="正在检查虚拟网络…";
+    paintForm();
+  }
   button.title = hasMachineList ? "正在刷新虚拟机列表" : "正在加载虚拟机列表";
   button.setAttribute("aria-label", button.title);
   list.setAttribute("aria-busy","true");
   message.dataset.state="loading";
   message.textContent=hasMachineList ? "正在刷新虚拟机列表…" : "正在查找运行中的虚拟机…";
   try {
-    const vms=await api.Machines();
-    const found=new Set();
-    for (const vm of vms || []) {
-      const key=vmKey(vm.Path);found.add(key);
-      const row=machines.get(key) || add(vm,key);
-      row.vm=vm;row.present=true;
-      if (!row.loaded && row.error) {row.error="";load(row);}
-    }
-    for (const row of machines.values()) row.present=found.has(row.key);
-    hasMachineList=true;
-    drawTiles();paintForm();drawSessions();
-    message.dataset.state=found.size ? "ready" : "empty";
-    message.textContent=found.size ? "" : "没有运行中的虚拟机。请在 VMware 中启动后刷新。";
+    const vms=fusionHost ? await api.Machines() : await api.RefreshMachines(request);
+    networkNotice="";
+    showMachineList(vms);
   } catch(e){
     message.dataset.state="error";
-    message.textContent=(hasMachineList ? "刷新失败，保留上次列表。" : "无法获取虚拟机列表。")+String(e);
+    if (!fusionHost) {
+      networkNotice="虚拟网络检查未完成，请刷新重试。";
+      paintForm();
+    }
+    message.textContent=(hasMachineList ? "刷新未完成，保留已读取的列表。" : "无法获取虚拟机列表。")+String(e);
   } finally {
     list.setAttribute("aria-busy","false");
     refreshBusy=button.disabled=false;
     button.title = message.dataset.state === "error" ? "重新加载虚拟机列表" : "刷新虚拟机列表";
     button.setAttribute("aria-label", button.title);
+    if (refreshQueued) {
+      refreshQueued=false;
+      refresh();
+    }
   }
 }
 
@@ -514,6 +571,10 @@ initConnectionDialog();
 async function initialize() {
   const env = await window.runtime.Environment();
   fusionHost = env.platform === "darwin";
+  if (env.platform === "windows") {
+    needsElevation = !(await api.Elevated());
+    el("ca-uac-note").hidden = !needsElevation;
+  }
   if (fusionHost) {
     document.body.classList.add("fusion-host");
     setText(el("encrypted-note"), "此虚拟机已加密。启用时 macOS 可能请求授权读取 Fusion 为它保存的密码。");

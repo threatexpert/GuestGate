@@ -80,16 +80,8 @@ func (a *App) SwitchUpstream(vm, session, raw string, verify bool) (bool, error)
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.checking, key); a.mu.Unlock() }()
 	if verify {
-		lookup := a.lookup
-		if lookup == nil {
-			lookup = lookupExit
-		}
-		info, err := lookup(ctx, raw)
-		if err != nil {
-			return false, fmt.Errorf("新上游出口 IP 查询失败：%w", err)
-		}
-		ok, err := a.confirmExit(ctx, vm, client.Display(), info, true)
-		if err != nil || !ok {
+		approved, err := a.checkExit(ctx, vm, raw, client.Display(), true, a.lookup)
+		if err != nil || !approved {
 			return false, err
 		}
 	}

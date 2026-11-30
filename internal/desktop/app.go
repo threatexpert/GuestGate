@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
 	"guestgate/internal/gateway"
 	"guestgate/internal/profiles"
 	"guestgate/internal/upstream"
@@ -44,6 +46,23 @@ func (a *App) Machines() ([]gateway.VM, error) {
 	}
 	return vms, err
 }
+
+// RefreshMachines also publishes the VMX snapshot while VMware is inspecting VMnets.
+func (a *App) RefreshMachines(request int) ([]gateway.VM, error) {
+	a.mu.Lock()
+	ctx := a.windowCtx
+	a.mu.Unlock()
+	vms, err := gateway.MachinesWithPreview(func(vms []gateway.VM) {
+		if ctx != nil {
+			runtime.EventsEmit(ctx, "guestgate:running-machines", request, vms)
+		}
+	})
+	if err != nil {
+		a.activity.record("", "错误", "刷新虚拟机 · "+err.Error())
+	}
+	return vms, err
+}
+
 func (a *App) States() map[string]gateway.VMState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -78,7 +97,8 @@ func (a *App) startManager() error {
 		return err
 	}
 	a.pipe = in
-	a.done = make(chan struct{})
+	done := make(chan struct{})
+	a.done = done
 	go func() {
 		scan := bufio.NewScanner(out)
 		scan.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -109,6 +129,19 @@ func (a *App) startManager() error {
 				event.State.Phase, event.State.Status = "stopping", "正在停止代理"
 			}
 			a.states[key] = event.State
+			if !event.State.Running && a.pipe == in {
+				idle := true
+				for _, s := range a.states {
+					if s.Running {
+						idle = false
+						break
+					}
+				}
+				if idle && !a.closing {
+					in.Close()
+					a.pipe = nil
+				}
+			}
 			select {
 			case a.closeUpdates <- struct{}{}:
 			default:
@@ -119,6 +152,10 @@ func (a *App) startManager() error {
 		cmd.Wait()
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if a.pipe != in {
+			close(done)
+			return
+		}
 		for k, s := range a.states {
 			if s.Running {
 				a.activity.record(k, "错误", "网关进程已退出")
@@ -126,13 +163,13 @@ func (a *App) startManager() error {
 			}
 		}
 		a.pipe = nil
-		close(a.done)
+		close(done)
 	}()
 	return nil
 }
-func (a *App) Start(vm, proxy string) error { return a.StartVM(vm, proxy, gateway.DefaultDNS, "") }
+func (a *App) Start(vm, proxy string) error { return a.StartVM(vm, proxy, "", "") }
 func (a *App) StartWithCredentials(vm, proxy, restPassword string) error {
-	return a.StartVM(vm, proxy, gateway.DefaultDNS, restPassword)
+	return a.StartVM(vm, proxy, "", restPassword)
 }
 func (a *App) StartVM(vm, proxy, dns, restPassword string) error {
 	return a.StartVMWithHostAccess(vm, proxy, dns, restPassword, false)
@@ -144,6 +181,10 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 		}
 	}()
 	client, err := upstream.Parse(proxy)
+	if err != nil {
+		return err
+	}
+	dns, err = desktopDNS(dns)
 	if err != nil {
 		return err
 	}
@@ -173,26 +214,10 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 	a.mu.Unlock()
 	defer func() { cancel(); a.mu.Lock(); delete(a.checking, key); a.mu.Unlock() }()
 	if pref == nil || !pref.SkipExitConfirmation {
-		lookup := a.lookup
-		if lookup == nil {
-			lookup = lookupExit
-		}
-		info, err := lookup(ctx, proxy)
-		if err != nil {
+		approved, err := a.checkExit(ctx, vm, proxy, client.Display(), false, a.lookup)
+		if err != nil || !approved {
 			return err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		ok, err := a.awaitExit(ctx, vm, client.Display(), info)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			a.activity.record(vm, "GuestGate", "已取消启用代理")
-			return nil
-		}
-		a.activity.record(vm, "GuestGate", "已确认出口 "+info.IP+" · "+info.Location)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

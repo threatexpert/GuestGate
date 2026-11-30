@@ -17,14 +17,14 @@ GuestGate 为 VMware Workstation（Windows）和 VMware Fusion（macOS）虚拟�
 
 ## 选择下载包
 
-按运行 GuestGate 的**宿主机**选择 ZIP。文件名中的 `amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
+按运行 GuestGate 的**宿主机**选择 ZIP。每个发布包的文件名都包含版本号，下表以 `v1.0.3` 为例。`amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
 
-| 宿主机 | 包名后缀 | 适用情况 |
+| 宿主机 | 发布包文件名示例 | 适用情况 |
 | --- | --- | --- |
-| Windows x64 | `windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
-| Intel Mac | `macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
-| Apple 芯片 Mac | `macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
+| Windows x64 | `GuestGate-v1.0.3-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-v1.0.3-windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
+| Intel Mac | `GuestGate-v1.0.3-macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
+| Apple 芯片 Mac | `GuestGate-v1.0.3-macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
 
 Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMware Workstation 系统要求](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -35,13 +35,19 @@ Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMw
 **架构级防漏原理（零直出保障）**
 
 1. **先切断外网：** 将虚拟机网卡设为仅主机模式（Host-Only）或隔离模式，从底层剥夺其直连公网的能力。
-2. **单点搭桥：** GuestGate 直接监听该虚拟机网卡的底层数据包，并实现将其透明代理转发至上游代理。
+2. **单点搭桥：** GuestGate 通过宿主机的底层网络接口，在虚拟机网卡所连接的虚拟网络上直接读写数据包，再用 tun2socks 将对外流量透明转发至指定的上游代理。
 
 **可靠性闭环：** GuestGate 是虚拟机通往外部的唯一桥梁。无论代理服务停止、程序意外退出还是上游节点故障，桥梁断开即刻彻底断网。
 
+## 全局设置
+
+点击主界面左侧的 **全局设置**，在右侧选择分类并修改参数，点击 **保存** 生效。在「网络」中可修改虚拟机 DNS 留空时使用的默认地址，在「出口 IP 对比」中可编辑两组查询站点、每批数量、补发间隔和单站超时，在「本机回连」中可选择宿主机局域网 IPv4 和探测时限。DNS 在下次启用会话时生效，探测设置在下次确认出口时生效。
+
+设置保存在当前用户目录。Windows 使用 `%APPDATA%\GuestGate\settings.json`，macOS 使用 `~/Library/Application Support/GuestGate/settings.json`。
+
 ## macOS · VMware Fusion
 
-解压 macOS 包，打开 **GuestGate.app**，选择只配置了一个网卡、使用 DHCP 的虚拟机，填写上游代理地址，点击 **启用隔离网络并代理**，按提示核对出口 IP。DNS 可留空，默认使用 `8.8.8.8`。创建专用网线时，macOS 会请求管理员授权。加密虚拟机可使用 Fusion 记在登录钥匙串中的密码。
+解压 macOS 包，打开 **GuestGate.app**，选择只配置了一个网卡、使用 DHCP 的虚拟机，填写上游代理地址，点击 **启用隔离网络并代理**，按提示核对出口 IP。DNS 可留空，初始默认值为 `8.8.8.8`。创建专用网线时，macOS 会请求管理员授权。加密虚拟机可使用 Fusion 记在登录钥匙串中的密码。
 
 严格隔离模式为每台虚拟机创建一对专用虚拟以太网接口（feth）。虚拟机无法直接访问宿主机端口或其他虚拟机。取消勾选严格隔离后，GuestGate 将网卡接入 Fusion 的「专用于我的 Mac」（VMnet1），同网段虚拟机可以互访，也可以访问宿主机对该网络开放的端口。共享模式要求 VMnet1 已启用 DHCP 和宿主机适配器，且宿主机未开启 IP 转发。启停时 GuestGate 按所选网卡的 MAC 设置或移除网关与 DNS，仅重启 VMnet1 的 DHCP 服务。同网段其他虚拟机恰好在此时续租，可能需要重试。
 
@@ -51,9 +57,9 @@ Mac 和 Windows 共用 Wails 界面。就绪后可查看上下行速度、累计
 
 在装有兼容的 VMware Workstation、虚拟网络驱动和 WebView2 的 Windows 宿主机上解压对应架构的 ZIP。`GuestGate.exe` 和 `GuestGateRecorder.dll` 需放在同一目录。虚拟机只配置一个网络适配器，并启用 DHCP 自动获取 IP。
 
-1. 启动虚拟机，在宿主机上以管理员身份运行 `GuestGate.exe`。
+1. 启动虚拟机，在宿主机打开 `GuestGate.exe`。首次启用代理时，Windows 会请求配置 VMware 网络和 DHCP 的权限。已有代理会话或已以管理员身份运行时，无需再次授权。
 2. 在左侧选中虚拟机，填写上游代理地址，例如 `127.0.0.1:1080`。需要认证时可填 `socks5://用户名:密码@主机:端口`。
-3. 点击 **启用隔离网络并代理**，核对出口 IP 和归属地后，点击 **确认并启用代理**。虚拟机接入后，会话显示 **已就绪**，并自动探测一次上游代理服务、TCP 和 UDP。之后可点击 **探测上游代理** 重新检测。
+3. 点击 **启用隔离网络并代理**，核对出口 IP 和归属地。若 .cn 与非 .cn 站点看到不同出口，窗口会列出结果并告警。使用本机代理时，也会分别显示该代理能否连回宿主机回环地址和一个本机局域网 IPv4 上的临时端口，两项共用时限，默认 3 秒。核对后点击 **确认并启用代理**。虚拟机接入后，会话显示 **已就绪**，并自动探测一次上游代理服务、TCP 和 UDP。之后可点击 **探测上游代理** 重新检测。
 
 | 上游协议 | 填写示例 | 转发能力 |
 | --- | --- | --- |
@@ -67,7 +73,7 @@ DNS 查询默认通过上游代理使用 TCP。只有当前会话的 UDP 探测�
 
 对于启用了 VMware 部分加密的虚拟机（例如带虚拟 TPM 的 Windows 11），在 VMware 解锁时勾选“记住密码”。之后用同一 Windows 账户启用代理，GuestGate 会自动使用这台虚拟机的已保存凭据完成网卡检查和切换。
 
-会话就绪后，在状态卡片点 **查看上游连接**，按类型、地址或端口筛选活动连接。列表显示目的地址、客户机来源、宿主机本地端点和建立时间，也包含 SOCKS5 的 UDP 控制连接。可逐条断开，或点 **断开全部连接**。后者 会中断这台虚拟机当前的 TCP 和 UDP 会话，网卡和 DHCP 租约保留，应用可自行重连。点 **切换上游** 可选择是否核对新出口 IP；核对期间继续使用旧上游，取消或查询失败时继续原会话。确认后先断开旧连接，新连接统一走新上游。
+会话就绪后，在状态卡片点 **查看上游连接**，按类型、地址或端口筛选活动连接。列表显示目的地址、客户机源端点、宿主机本地端点和建立时间，也包含 SOCKS5 的 UDP 控制连接。可逐条断开，或点 **断开全部连接**。后者 会中断这台虚拟机当前的 TCP 和 UDP 会话，网卡和 DHCP 租约保留，应用可自行重连。点 **切换上游** 可选择是否核对新出口 IP；核对期间继续使用旧上游，取消或查询失败时继续原会话。确认后先断开旧连接，新连接统一走新上游。
 
 点击 **停止代理** 可单独停止这台虚拟机的会话。要查看连接的目标地址、DNS 查询或失败原因，展开窗口底部的 **活动日志**。
 

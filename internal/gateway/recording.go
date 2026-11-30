@@ -7,7 +7,7 @@ func (g *gateway) setRecording(vm, root string, enable bool, p *setupProgress) e
 		return nil
 	}
 	if enable {
-		r, err := capture.Start(vm, root)
+		r, err := capture.StartWithSystem(vm, root, g.system)
 		if err != nil {
 			return err
 		}

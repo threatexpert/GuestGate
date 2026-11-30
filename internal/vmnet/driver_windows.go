@@ -77,3 +77,11 @@ func (p *vmnetPort) WriteFrame(b []byte) error {
 	return nil
 }
 func (p *vmnetPort) Close() { windows.CloseHandle(p.handle) }
+
+// DuplicateTo attaches the original caller to this already opened switch port.
+func (p *vmnetPort) DuplicateTo(process windows.Handle) (windows.Handle, error) {
+	var h windows.Handle
+	err := windows.DuplicateHandle(windows.CurrentProcess(), p.handle, process, &h, 0, false, windows.DUPLICATE_SAME_ACCESS)
+	return h, err
+}
+func FromHandle(h windows.Handle) Port { return &vmnetPort{handle: h} }

@@ -9,6 +9,7 @@ import (
 	"guestgate/internal/telemetry"
 	"net"
 	"net/netip"
+	"net/rpc"
 	"strconv"
 	"strings"
 	"sync"
@@ -264,6 +265,7 @@ func (h *gatewayHandler) serveDNS(c adapter.UDPConn) {
 }
 
 type gateway struct {
+	system             *rpc.Client
 	capture            *atomic.Pointer[capture.Recorder]
 	activity           *activityBatch
 	isolated           bool
@@ -502,7 +504,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 		}
 		if dhcpInstalled {
 			p.cleaning("正在撤销该网卡的 DHCP 配置并重新加载 DHCP 服务")
-			if err := m.dhcp.change(v, false); err != nil {
+			if err := m.changeDHCP(v, false); err != nil {
 				p.cleanupErr = errors.Join(p.cleanupErr, fmt.Errorf("撤销 DHCP: %w", err))
 			}
 		}
@@ -513,7 +515,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	if e != nil {
 		return e
 	}
-	g := gateway{capture: active, activity: p.activity, isolated: v.isolated, guest: guest, addresses: v.scope}
+	g := gateway{system: m.system, capture: active, activity: p.activity, isolated: v.isolated, guest: guest, addresses: v.scope}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	route, e := g.newForwarding(child, client)
@@ -522,9 +524,14 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	}
 	g.link = route.link
 	defer func() { p.cleaning("正在关闭代理连接和协议栈"); route.close() }()
-	drivers := []frameBackend{{"VMware 驱动", func() (vmnet.Port, error) { return vmnet.Open(v.Network) }}}
+	drivers := []frameBackend{{"VMware 驱动", func() (vmnet.Port, error) { return m.openPort(v, false) }}}
 	if !v.isolated {
-		drivers = append(drivers, frameBackend{"Npcap 回退", func() (vmnet.Port, error) { return vmnet.OpenNpcap(dev) }})
+		drivers = append(drivers, frameBackend{"Npcap 回退", func() (vmnet.Port, error) {
+			if m.system == nil {
+				return vmnet.OpenNpcap(dev)
+			}
+			return m.openPort(v, true)
+		}})
 	}
 	hub, e := m.networks.attach(child, v.Network, &g, drivers)
 	if e != nil {
@@ -536,7 +543,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	p.step(setDHCP, "active", "正在更新该网卡的 DHCP 配置")
 	since := time.Now()
 	v.gatewayIP = g.ip
-	if e = m.dhcp.change(v, true); e != nil {
+	if e = m.changeDHCP(v, true); e != nil {
 		return e
 	}
 	dhcpInstalled = true

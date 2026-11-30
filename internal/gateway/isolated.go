@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/sys/windows/registry"
+	"guestgate/internal/workstation"
 	"net"
 	"net/netip"
 	"os"
@@ -72,13 +73,45 @@ func (m *manager) isolatedNetwork(v *VM, all []VM, audit bool) error {
 			listed = append(listed, f[1])
 		}
 	}
-	owner := ownerID(v.Path)
+	args := NetworkRequest{Owner: ownerID(v.Path), Occupied: occupied, Listed: listed, Audit: audit}
+	var info NetworkInfo
+	if m.system != nil {
+		err = m.system.Call("Network.Isolate", args, &info)
+	} else {
+		err = provisionNetwork(args, &info)
+	}
+	if err != nil {
+		return err
+	}
+	prefix, err := netip.ParsePrefix(info.Subnet + "/24")
+	if err != nil {
+		return err
+	}
+	if audit && (v.Network != info.Network || v.subnet != prefix) {
+		return errors.New("专用网络配置已变化")
+	}
+	v.isolated = true
+	v.Network = info.Network
+	v.subnet = prefix
+	return nil
+}
+
+type NetworkRequest struct {
+	Owner            string
+	Occupied, Listed []string
+	Audit            bool
+}
+type NetworkInfo struct{ Network, Subnet string }
+
+func provisionNetwork(args NetworkRequest, result *NetworkInfo) error {
+	owner, audit := args.Owner, args.Audit
+	occupied, listed := args.Occupied, args.Listed
 	script := fmt.Sprintf("$audit=$%t;$owner='%s';$occupied=%s;$listed=%s;\n", audit, owner, networkArray(occupied), networkArray(listed)) + provisionIsolated
 	raw, err := powershell(script)
 	if err != nil {
 		return fmt.Errorf("隔离网络检查失败: %w", err)
 	}
-	var info struct{ Network, Subnet string }
+	var info NetworkInfo
 	if err = json.Unmarshal([]byte(raw), &info); err != nil {
 		return err
 	}
@@ -108,12 +141,7 @@ func (m *manager) isolatedNetwork(v *VM, all []VM, audit bool) error {
 			return err
 		}
 	}
-	if audit && (v.Network != info.Network || v.subnet != prefix) {
-		return errors.New("专用网络配置已变化")
-	}
-	v.isolated = true
-	v.Network = info.Network
-	v.subnet = prefix
+	*result = info
 	return nil
 }
 
@@ -195,37 +223,17 @@ func switchIsolated(ctx context.Context, v VM, password string) (result error) {
 	if _, err = v.vmCommand("disconnectNamedDevice", v.Path, v.device); err != nil {
 		return fmt.Errorf("断开网卡（disconnectNamedDevice %s）: %w", v.device, err)
 	}
-	ctl := filepath.Join(filepath.Dir(v.vmrun), "vnetlib64.exe")
-	if _, err = os.Stat(ctl); err != nil {
-		return err
-	}
-	// vnetlib returns operation-specific success codes. Check Windows' device
-	// inventory after each call rather than treating a non-zero exit as failure.
-	adapter := fmt.Sprintf("$a=@(Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match '(?i)\\b%s(?: #\\d+)?$' });", v.Network)
-	remove := func() error {
-		_, _ = command(ctl, "--", "remove", "adapter", v.Network)
-		_, err := powershell(adapter + "if($a.Count){throw 'VMware host adapter was not removed'}")
-		return err
-	}
-	stage, err := registry.OpenKey(registry.LOCAL_MACHINE, vmnetRegistry+v.Network, registry.SET_VALUE|registry.WOW64_32KEY)
-	if err != nil {
-		return err
-	}
-	defer stage.Close()
-	if err = stage.SetDWordValue("GuestGateStaging", 1); err != nil {
-		return err
-	}
-	defer func() {
-		if err := remove(); err != nil {
-			result = errors.Join(result, fmt.Errorf("清理隔离网络的临时宿主机网卡: %w", err))
-		} else {
-			result = errors.Join(result, stage.DeleteValue("GuestGateStaging"))
+	request := StageRequest{Network: v.Network, Owner: ownerID(v.Path)}
+	if v.system != nil {
+		if err = v.system.Call("Network.Stage", request, new(bool)); err != nil {
+			return err
 		}
-	}()
-	_, _ = command(ctl, "--", "add", "adapter", v.Network)
-	_, err = powershell(adapter + "if($a.Count -ne 1){throw 'Expected one temporary VMware adapter'}; Disable-NetAdapter -InputObject $a[0] -Confirm:$false;" + adapter + "if($a.Count -ne 1 -or $a[0].Status -ne 'Disabled'){throw 'Temporary VMware adapter must be disabled'}")
-	if err != nil {
-		return err
+		defer func() { result = errors.Join(result, v.system.Call("Network.Unstage", request, new(bool))) }()
+	} else {
+		if err = stageAdapter(request); err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, unstageAdapter(request)) }()
 	}
 	if err = switchHostOnly(ctx, v, password); err != nil {
 		return err
@@ -237,6 +245,58 @@ func switchIsolated(ctx context.Context, v VM, password string) (result error) {
 	return nil
 }
 
+type StageRequest struct{ Network, Owner string }
+
+func stageAdapter(req StageRequest) (result error) {
+	ctl, adapter, err := stageTools(req)
+	if err != nil {
+		return err
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, vmnetRegistry+req.Network, registry.SET_VALUE|registry.WOW64_32KEY)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	if err = key.SetDWordValue("GuestGateStaging", 1); err != nil {
+		return err
+	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, unstageAdapter(req))
+		}
+	}()
+	_, _ = command(ctl, "--", "add", "adapter", req.Network)
+	_, err = powershell(adapter + "if($a.Count -ne 1){throw 'Expected one temporary VMware adapter'}; Disable-NetAdapter -InputObject $a[0] -Confirm:$false;" + adapter + "if($a.Count -ne 1 -or $a[0].Status -ne 'Disabled'){throw 'Temporary VMware adapter must be disabled'}")
+	return err
+}
+func stageTools(req StageRequest) (string, string, error) {
+	if !privateNetwork(req.Network, req.Owner) {
+		return "", "", errors.New("无法验证专用网络的所有者")
+	}
+	vmrun, err := workstation.VMRun()
+	if err != nil {
+		return "", "", err
+	}
+	ctl := filepath.Join(filepath.Dir(vmrun), "vnetlib64.exe")
+	adapter := fmt.Sprintf(`$a=@(Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match '(?i)\b%s(?: #\d+)?$' });`, req.Network)
+	return ctl, adapter, nil
+}
+func unstageAdapter(req StageRequest) error {
+	ctl, adapter, err := stageTools(req)
+	if err != nil {
+		return err
+	}
+	_, _ = command(ctl, "--", "remove", "adapter", req.Network)
+	if _, err = powershell(adapter + "if($a.Count){throw 'VMware host adapter was not removed'}"); err != nil {
+		return err
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, vmnetRegistry+req.Network, registry.SET_VALUE|registry.WOW64_32KEY)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	return key.DeleteValue("GuestGateStaging")
+}
 func hostDestination(raw []byte) bool {
 	dest, ok := netip.AddrFromSlice(raw)
 	if !ok || !dest.Unmap().IsGlobalUnicast() {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"guestgate/internal/fusion"
 	"guestgate/internal/upstream"
 )
@@ -91,12 +90,8 @@ func (a *App) SwitchUpstream(vm, id, raw string, verify bool) (bool, error) {
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.pending, vm); a.mu.Unlock() }()
 	if verify {
-		info, err := lookupExit(ctx, raw)
-		if err != nil {
-			return false, fmt.Errorf("新上游出口 IP 查询失败：%w", err)
-		}
-		approved, err := a.confirmExit(ctx, vm, c.Display(), info, true)
-		if !approved || err != nil {
+		approved, err := a.checkExit(ctx, vm, raw, c.Display(), true, nil)
+		if err != nil || !approved {
 			return false, err
 		}
 	}

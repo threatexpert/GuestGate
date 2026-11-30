@@ -2,27 +2,31 @@ package desktop
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/json"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/netip"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"guestgate/internal/settings"
 	"guestgate/internal/upstream"
 )
 
 type exitInfo struct{ IP, Location, Source string }
 
+type LocalProbeResult struct {
+	Address, State, Detail string
+}
+
 type ExitPrompt struct {
 	ID, VM, Server, IP, Location, Source string
-	Switching                            bool
+	Switching, Pending, Mismatch         bool
+	Observations                         []exitInfo
+	Comparison                           string
+	LocalSkipReason                      string
+	Loopback, LAN                        *LocalProbeResult
 }
 
 type exitRequest struct {
@@ -44,6 +48,7 @@ func (a *App) PendingExitConfirmation() *ExitPrompt {
 		return nil
 	}
 	prompt := a.exitRequests[0].prompt
+	prompt.Observations = slices.Clone(prompt.Observations)
 	return &prompt
 }
 
@@ -53,125 +58,137 @@ func (a *App) AnswerExitConfirmation(id string, approved bool) {
 	if a.closing || len(a.exitRequests) == 0 || a.exitRequests[0].prompt.ID != id {
 		return
 	}
+	if approved && a.exitRequests[0].prompt.Pending {
+		return
+	}
 	select {
 	case a.exitRequests[0].answer <- approved:
 	default:
 	}
 }
 
-func (a *App) awaitExit(ctx context.Context, vm, server string, info exitInfo) (bool, error) {
-	return a.confirmExit(ctx, vm, server, info, false)
+type exitEvent struct {
+	info            exitInfo
+	loop, lan       *LocalProbeResult
+	localSkipReason string
+	err             error
 }
-func (a *App) confirmExit(ctx context.Context, vm, server string, info exitInfo, switching bool) (bool, error) {
-	req := &exitRequest{
-		prompt: ExitPrompt{rand.Text(), vm, server, info.IP, info.Location, info.Source, switching},
-		answer: make(chan bool, 1),
+
+// Show the first usable response while the remaining probes finish in this dialog.
+func (a *App) checkExit(ctx context.Context, vm, raw, server string, switching bool, lookup func(context.Context, string) (exitInfo, error)) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events := make(chan exitEvent, 8)
+	if lookup != nil {
+		info, err := lookup(ctx, raw)
+		if err != nil {
+			return false, err
+		}
+		events <- exitEvent{info: info}
+		close(events)
+	} else {
+		up, err := upstream.Parse(raw)
+		if err != nil {
+			return false, err
+		}
+		cfg, err := settings.Load()
+		if err != nil {
+			return false, err
+		}
+		go surveyExits(ctx, up, cfg, events)
 	}
-	a.mu.Lock()
-	notify := a.exitChanged
-	if notify == nil || a.closing || ctx.Err() != nil {
-		a.mu.Unlock()
-		return false, fmt.Errorf("无法显示出口 IP 确认窗口")
-	}
-	a.exitRequests = append(a.exitRequests, req)
-	a.mu.Unlock()
-	notify()
+	return a.confirmSurvey(ctx, vm, server, switching, events)
+}
+func (a *App) confirmSurvey(ctx context.Context, vm, server string, switching bool, events <-chan exitEvent) (bool, error) {
+	req := &exitRequest{prompt: ExitPrompt{ID: cryptorand.Text(), VM: vm, Server: server, Switching: switching, Pending: true}, answer: make(chan bool, 1)}
+	shown := false
+	var failures error
 	defer func() {
+		if !shown {
+			return
+		}
 		a.mu.Lock()
 		i := slices.Index(a.exitRequests, req)
 		a.exitRequests = slices.Delete(a.exitRequests, i, i+1)
+		notify := a.exitChanged
 		a.mu.Unlock()
 		notify()
 	}()
-	select {
-	case <-ctx.Done():
-		return false, ctx.Err()
-	case approved := <-req.answer:
-		return approved, nil
-	}
-}
-
-func lookupExit(ctx context.Context, raw string) (exitInfo, error) {
-	up, err := upstream.Parse(raw)
-	if err != nil {
-		return exitInfo{}, err
-	}
-	transport := &http.Transport{DialContext: up.DialContext, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 7 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return firstExit(ctx, client, []string{
-		"https://ipwho.is/", "https://api.myip.com/",
-		"https://ifconfig.co/json", "https://ipinfo.io/json",
-	})
-}
-
-func firstExit(ctx context.Context, client *http.Client, sources []string) (exitInfo, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type result struct {
-		info exitInfo
-		err  error
-	}
-	results := make(chan result, len(sources))
-	for _, source := range sources {
-		go func() {
-			info, err := readExit(ctx, client, source)
-			results <- result{info, err}
-		}()
-	}
-	var failures error
-	for range sources {
+	for {
 		select {
 		case <-ctx.Done():
-			return exitInfo{}, ctx.Err()
-		case res := <-results:
-			if res.err == nil {
-				return res.info, nil
+			return false, ctx.Err()
+		case approved := <-req.answer:
+			if approved {
+				a.activity.record(vm, "GuestGate", "已确认出口 "+req.prompt.IP+" · "+req.prompt.Location)
 			}
-			failures = errors.Join(failures, res.err)
+			return approved, nil
+		case event, ok := <-events:
+			if !ok && !shown {
+				return false, fmt.Errorf("经上游代理查询出口失败：%w", failures)
+			}
+			if event.err != nil {
+				failures = errors.Join(failures, event.err)
+				continue
+			}
+			a.mu.Lock()
+			notify := a.exitChanged
+			if notify == nil || a.closing || ctx.Err() != nil {
+				a.mu.Unlock()
+				return false, errors.New("出口确认已取消")
+			}
+			if !ok {
+				req.prompt.Pending = false
+				events = nil
+			} else if event.localSkipReason != "" {
+				req.prompt.LocalSkipReason = event.localSkipReason
+			} else if event.loop != nil {
+				req.prompt.Loopback = event.loop
+			} else if event.lan != nil {
+				req.prompt.LAN = event.lan
+			} else {
+				if !shown {
+					req.prompt.IP, req.prompt.Location, req.prompt.Source = event.info.IP, event.info.Location, event.info.Source
+					a.exitRequests = append(a.exitRequests, req)
+					shown = true
+				}
+				req.prompt.Observations = append(req.prompt.Observations, event.info)
+			}
+			req.prompt.compare()
+			a.mu.Unlock()
+			if shown {
+				notify()
+			}
 		}
 	}
-	return exitInfo{}, fmt.Errorf("经上游代理查询出口 IP 和归属地失败：%w", failures)
 }
 
-func readExit(ctx context.Context, client *http.Client, source string) (exitInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-	if err != nil {
-		return exitInfo{}, err
-	}
-	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := client.Do(req)
-	if err != nil {
-		return exitInfo{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return exitInfo{}, fmt.Errorf("%s：HTTP %d", req.URL.Host, resp.StatusCode)
-	}
-	var data struct {
-		IP, Country, Region, City, CC string
-		RegionName                    string `json:"region_name"`
-		Success                       *bool
-	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&data); err != nil {
-		return exitInfo{}, fmt.Errorf("%s：响应格式无效", req.URL.Host)
-	}
-	ip, err := netip.ParseAddr(data.IP)
-	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
-		return exitInfo{}, fmt.Errorf("%s：未返回公网 IPv4 地址", req.URL.Host)
-	}
-	country := strings.TrimSpace(data.Country)
-	if (data.Success != nil && !*data.Success) || country == "" || strings.EqualFold(country, "unknown") || data.CC == "XX" {
-		return exitInfo{}, fmt.Errorf("%s：未查到归属地", req.URL.Host)
-	}
-	location := []string{country}
-	if data.Region == "" {
-		data.Region = data.RegionName
-	}
-	for _, part := range []string{data.Region, data.City} {
-		if p := strings.TrimSpace(part); p != "" && p != location[len(location)-1] {
-			location = append(location, p)
+func (p *ExitPrompt) compare() {
+	var cn, other []string
+	for _, o := range p.Observations {
+		if strings.HasSuffix(o.Source, ".cn") {
+			cn = append(cn, o.IP)
+		} else {
+			other = append(other, o.IP)
 		}
 	}
-	return exitInfo{ip.String(), strings.Join(location, " · "), req.URL.Host}, nil
+	for _, ip := range cn {
+		for _, foreign := range other {
+			if ip != foreign {
+				p.Mismatch = true
+				p.Comparison = "不同站点看到的出口 IP 不一致，上游可能按规则分流或使用多个出口。"
+				return
+			}
+		}
+	}
+	switch {
+	case p.Pending:
+		p.Comparison = "正在对比 .cn 与非 .cn 站点的出口…"
+	case len(cn) == 0:
+		p.Comparison = ".cn 站点未返回有效结果，未完成出口对比。"
+	case len(other) == 0:
+		p.Comparison = "非 .cn 站点未返回有效结果，未完成出口对比。"
+	default:
+		p.Comparison = "本次检测的 .cn 与非 .cn 站点出口一致。"
+	}
 }

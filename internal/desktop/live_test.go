@@ -95,6 +95,14 @@ func TestLiveSwitchConfirmationAndSessionIdentity(t *testing.T) {
 				default:
 				}
 				prompt := a.PendingExitConfirmation()
+				for prompt != nil && prompt.Pending {
+					select {
+					case <-shown:
+					case <-time.After(time.Second):
+						t.Fatal("comparison did not complete")
+					}
+					prompt = a.PendingExitConfirmation()
+				}
 				if !prompt.Switching || prompt.Server != "http://localhost:1080" {
 					t.Fatal("incorrect confirmation or leaked credentials")
 				}

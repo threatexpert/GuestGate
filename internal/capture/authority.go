@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/rpc"
 	"os"
 	"path/filepath"
 	"sync"
@@ -23,6 +24,7 @@ import (
 )
 
 type authority struct {
+	system  *rpc.Client
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
 	crlMu   sync.Mutex
@@ -36,7 +38,11 @@ func loadAuthority() (*authority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadAuthorityFrom(dir)
+	ca, err := loadAuthorityFrom(dir)
+	if err == nil {
+		err = publishPublicCA(ca.cert.Raw)
+	}
+	return ca, err
 }
 
 func loadAuthorityFrom(dir string) (*authority, error) {
@@ -45,7 +51,7 @@ func loadAuthorityFrom(dir string) (*authority, error) {
 
 const caFilename = "authority-crl.dpapi"
 
-var errLegacyCA = errors.New("当前宿主机 CA 缺少吊销列表签名用途。请点击“导出宿主机 CA”，确认升级，并在客户机导入新证书。")
+var errLegacyCA = errors.New("当前宿主机 CA 缺少吊销列表签名用途。请点击“导出宿主机 CA”，确认升级，并在虚拟机内导入新证书。")
 
 func needsUpgrade(dir string) (bool, error) {
 	if _, err := os.Stat(filepath.Join(dir, caFilename)); err == nil {
@@ -156,6 +162,12 @@ func ExportCA(approve bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err = publishPublicCA(ca.cert.Raw); err != nil {
+		return "", err
+	}
+	return ExportPublicCA(ca.cert.Raw)
+}
+func ExportPublicCA(der []byte) (string, error) {
 	root, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
@@ -165,7 +177,7 @@ func ExportCA(approve bool) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "GuestGate-host-ca.cer")
-	return path, publishFile(path, ca.cert.Raw, true)
+	return path, publishFile(path, der, true)
 }
 
 func publishFile(path string, data []byte, replace bool) error {
@@ -204,9 +216,27 @@ func (a *authority) leaf(name, crlURL string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+	var der []byte
+	if a.system != nil {
+		public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		if err = a.system.Call("Certificate.Leaf", LeafRequest{name, crlURL, public}, &der); err != nil {
+			return tls.Certificate{}, err
+		}
+	} else {
+		der, err = a.signLeaf(name, crlURL, &key.PublicKey)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+func (a *authority) signLeaf(name, crlURL string, public *ecdsa.PublicKey) ([]byte, error) {
 	id, err := serial()
 	if err != nil {
-		return tls.Certificate{}, err
+		return nil, err
 	}
 	now := time.Now()
 	expires := now.AddDate(0, 0, 7)
@@ -214,7 +244,7 @@ func (a *authority) leaf(name, crlURL string) (tls.Certificate, error) {
 		expires = a.cert.NotAfter
 	}
 	if crlURL == "" {
-		return tls.Certificate{}, errors.New("网关 CRL 地址尚未就绪")
+		return nil, errors.New("网关 CRL 地址尚未就绪")
 	}
 	leaf := &x509.Certificate{CRLDistributionPoints: []string{crlURL}, SerialNumber: id, NotBefore: now.Add(-time.Hour), NotAfter: expires, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
 	if ip := net.ParseIP(name); ip != nil {
@@ -222,6 +252,5 @@ func (a *authority) leaf(name, crlURL string) (tls.Certificate, error) {
 	} else {
 		leaf.DNSNames = []string{name}
 	}
-	cert, err := x509.CreateCertificate(rand.Reader, leaf, a.cert, &key.PublicKey, a.key)
-	return tls.Certificate{Certificate: [][]byte{cert}, PrivateKey: key}, err
+	return x509.CreateCertificate(rand.Reader, leaf, a.cert, public, a.key)
 }

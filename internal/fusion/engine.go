@@ -19,6 +19,7 @@ import (
 	"guestgate/internal/telemetry"
 
 	"guestgate/internal/dnsrelay"
+	"guestgate/internal/settings"
 	"guestgate/internal/upstream"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -183,13 +184,16 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	if err != nil {
 		return err
 	}
+	if cfg.DNS == "" {
+		cfg.DNS = settings.DefaultDNS
+	}
 	dns, err := netip.ParseAddr(cfg.DNS)
 	if err != nil || !dns.Is4() || !dns.IsGlobalUnicast() || dns == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return errors.New("DNS 必须是有效的 IPv4 地址")
 	}
 	cmac, err := net.ParseMAC(cfg.GuestMAC)
 	if err != nil || len(cmac) != 6 {
-		return errors.New("客户机 MAC 无效")
+		return errors.New("虚拟机网卡的 MAC 地址无效")
 	}
 	gmac, err := net.ParseMAC(cfg.LinkMAC)
 	if err != nil || len(gmac) != 6 || bytes.Equal(cmac, gmac) {
