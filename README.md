@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  欢迎来 <a href="https://linux.do/">Linux.do</a>、<a href="https://v2ex.com/">V2EX</a> 社区或微信群讨论（<a href="./wechat-qr.svg">微信群二维码</a> · <a href="https://github.com/threatexpert/GuestGate/raw/main/wechat-qr.svg">查看原图</a>）。
+  欢迎来 <a href="https://linux.do/">Linux.do</a>、<a href="https://v2ex.com/">V2EX</a> 社区、微信群 <a href="./wechat-qr.svg"><img src="./wechat-qr.svg" width="57" height="57" align="absmiddle" alt="微信群二维码"></a> 讨论
 </p>
 
 ---
