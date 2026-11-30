@@ -31,7 +31,7 @@ h1{font-size:21px;letter-spacing:-.5px}.brand,.brand-copy{min-width:0}.subtitle{
 #global-settings h2{padding:14px 18px;border-bottom:1px solid #d8e4e1}
 .settings-layout{display:grid;grid-template-columns:minmax(106px,20%) minmax(0,1fr);min-height:0}
 .settings-nav{display:flex;flex-direction:column;gap:3px;padding:12px 8px;background:#f3f7f6;overflow:auto}
-.settings-nav button{text-align:left;border:0;color:#43605d;background:transparent;white-space:nowrap}
+.settings-nav button{text-align:left;border:0;color:#43605d;background:transparent}
 .settings-nav button[aria-pressed=true]{color:#125d50;background:#deeee8;font-weight:600}
 #global-fields{min-width:0;padding:16px 18px}
 #global-fields section{display:grid;gap:12px}

@@ -19,6 +19,7 @@ const pacificIP = "https://whois.pconline.com.cn/ipJson.jsp?json=true"
 const siteListVersion = 2
 
 type Settings struct {
+	Language     string   `json:"language"`
 	DNS          string   `json:"dns"`
 	CNSites      []string `json:"cnSites"`
 	OtherSites   []string `json:"otherSites"`
@@ -31,6 +32,7 @@ type Settings struct {
 
 func Defaults() Settings {
 	return Settings{
+		Language:     "system",
 		DNS:          DefaultDNS,
 		CNSites:      []string{pacificIP, "https://ip.ustc.edu.cn/myip.php"},
 		OtherSites:   []string{"https://ipwho.is/", "https://ifconfig.co/json", "https://ipinfo.io/json"},
@@ -58,6 +60,9 @@ func dnsAddress(raw string) (netip.Addr, error) {
 }
 
 func (s Settings) validate() error {
+	if s.Language != "system" && s.Language != "zh" && s.Language != "en" {
+		return errors.New("请选择有效的界面语言")
+	}
 	if _, err := dnsAddress(s.DNS); err != nil {
 		return err
 	}

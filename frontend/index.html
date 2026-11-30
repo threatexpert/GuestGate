@@ -87,12 +87,17 @@
   <h2 id="global-settings-title">全局设置</h2>
   <div class="settings-layout">
     <nav class="settings-nav" aria-label="设置分类">
-      <button type="button" data-section="network" aria-controls="prefs-network" aria-pressed="true">网络</button>
+      <button type="button" data-section="general" aria-controls="prefs-general" aria-pressed="true">常规</button>
+      <button type="button" data-section="network" aria-controls="prefs-network" aria-pressed="false">网络</button>
       <button type="button" data-section="exit" aria-controls="prefs-exit" aria-pressed="false">出口 IP 对比</button>
       <button type="button" data-section="local" aria-controls="prefs-local" aria-pressed="false">本机回连</button>
     </nav>
     <form id="global-fields" novalidate>
-      <section id="prefs-network">
+      <section id="prefs-general">
+        <h3>常规</h3>
+        <label>界面语言（Interface language）<select name="language"><option value="system">随系统</option><option value="zh" lang="zh-CN">中文</option><option value="en" lang="en">English</option></select></label>
+      </section>
+      <section id="prefs-network" hidden>
         <h3>网络</h3>
         <label>默认 DNS 服务器<input name="dns" required spellcheck="false" autocomplete="off"></label>
         <p>虚拟机的 DNS 留空时，下次启用代理会使用这个 IPv4 地址。单台虚拟机填写的 DNS 优先。</p>
@@ -163,7 +168,7 @@
 <div class="connections-head"><div><h2 id="connections-title">上游 TCP 连接</h2><p id="connections-machine" class="path"></p></div><form method="dialog"><button>关闭</button></form></div>
 <p id="connections-count"></p>
 <div class="connections-filters"><label>搜索地址或端口<input id="connections-query" type="search" placeholder="目的地址、客户机源端点或宿主机本地端点" autocomplete="off"></label>
-<label>连接类型<select id="connections-kind"><option value="">全部类型</option><option>TCP</option><option>DNS TCP</option><option>UDP 控制</option><option>DNS UDP 控制</option><option>上游握手</option></select></label>
+<label>连接类型<select id="connections-kind"><option value="">全部类型</option><option value="TCP">TCP</option><option value="DNS TCP">DNS TCP</option><option value="UDP 控制">UDP 控制</option><option value="DNS UDP 控制">DNS UDP 控制</option><option value="上游握手">上游握手</option></select></label>
 <button type="button" id="connections-refresh">刷新</button></div>
 <div class="connections-scroll" tabindex="0" aria-label="活动连接列表"><table><thead><tr><th>类型</th><th>客户机源端点</th><th>宿主机本地端点</th><th>目的地址</th><th>建立时间</th><th>操作</th></tr></thead><tbody id="connections-body"></tbody></table></div>
 <p id="connections-status" class="quiet" role="status"></p>
@@ -232,4 +237,4 @@ GuestGate 会继续自动检测。</p>
   <span class="step-state" role="img"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path/></svg></span>
   <span class="step-detail"></span>
 </li></template>
-<script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="exit-confirmation.js"></script></body></html>
+<script src="messages-en.js"></script><script src="i18n.js"></script><script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="exit-confirmation.js"></script></body></html>

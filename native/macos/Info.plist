@@ -4,6 +4,7 @@
     <key>CFBundleIdentifier</key><string>cn.threatexpert.GuestGate</string>
     <key>CFBundleIconFile</key><string>GuestGate.icns</string>
     <key>CFBundleName</key><string>GuestGate</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>zh-Hant</string></array>
     <key>CFBundleExecutable</key><string>GuestGate</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0.3</string>

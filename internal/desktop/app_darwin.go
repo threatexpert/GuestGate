@@ -25,6 +25,9 @@ import (
 
 var errFusionCleanup = errors.New("会话清理失败")
 
+// WKWebView exposes the preferred language through navigator.language.
+func systemLanguage() string { return "" }
+
 type FusionVM struct {
 	Path, Name, CurrentNetwork, GuestOSFamily string
 	Encrypted, NeedsSwitch                    bool

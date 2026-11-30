@@ -10,6 +10,14 @@ import (
 
 var windowAPI = windows.NewLazySystemDLL("user32.dll")
 
+func systemLanguage() string {
+	languages, err := windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)
+	if err == nil && len(languages) > 0 {
+		return languages[0]
+	}
+	return ""
+}
+
 func centeredWindow(work windows.Rect, dpi int32) windows.Rect {
 	width, height := work.Right-work.Left, work.Bottom-work.Top
 	// Work area and outer window size are in the same coordinate space.

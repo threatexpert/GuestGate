@@ -14,6 +14,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"guestgate/internal/capture"
+	"guestgate/internal/settings"
 )
 
 func (*App) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
@@ -96,7 +97,15 @@ func (a *App) ChooseRecordingRoot(vm, current string) (string, error) {
 	if info, err := os.Stat(start); err != nil || !info.IsDir() {
 		start = ""
 	}
-	return runtime.OpenDirectoryDialog(ctx, runtime.OpenDialogOptions{Title: "选择录制存储位置", DefaultDirectory: start, CanCreateDirectories: true})
+	language := systemLanguage()
+	if prefs, err := settings.Load(); err == nil && prefs.Language != "system" {
+		language = prefs.Language
+	}
+	title := "Choose recording folder"
+	if strings.EqualFold(strings.Split(language, "-")[0], "zh") {
+		title = "选择录制存储位置"
+	}
+	return runtime.OpenDirectoryDialog(ctx, runtime.OpenDialogOptions{Title: title, DefaultDirectory: start, CanCreateDirectories: true})
 }
 
 func (*App) OpenRecordings(vm, root string) error {

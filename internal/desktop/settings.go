@@ -15,11 +15,12 @@ func desktopDNS(raw string) (string, error) {
 }
 
 type SettingsView struct {
-	Values       settings.Settings
-	Defaults     settings.Settings
-	Path         string
-	LANAddresses []LANOption
-	LoadError    string
+	SystemLanguage string
+	Values         settings.Settings
+	Defaults       settings.Settings
+	Path           string
+	LANAddresses   []LANOption
+	LoadError      string
 }
 
 type LANOption struct{ Address, Interface string }
@@ -27,7 +28,7 @@ type LANOption struct{ Address, Interface string }
 func (*App) GlobalSettings() SettingsView {
 	d := settings.Defaults()
 	path, _ := settings.Path()
-	v := SettingsView{Defaults: d, Values: d, Path: path}
+	v := SettingsView{Defaults: d, Values: d, Path: path, SystemLanguage: systemLanguage()}
 	if current, err := settings.Load(); err != nil {
 		v.LoadError = err.Error()
 	} else {

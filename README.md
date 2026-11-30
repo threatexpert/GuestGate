@@ -41,6 +41,8 @@ Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMw
 
 ## 全局设置
 
+在 **全局设置 → 常规 → 界面语言** 中可选择「随系统」「中文」或「English」，保存后立即切换。默认随系统，中文系统显示中文，其他系统显示英文。
+
 点击主界面左侧的 **全局设置**，在右侧选择分类并修改参数，点击 **保存** 生效。在「网络」中可修改虚拟机 DNS 留空时使用的默认地址，在「出口 IP 对比」中可编辑两组查询站点、每批数量、补发间隔和单站超时，在「本机回连」中可选择宿主机局域网 IPv4 和探测时限。DNS 在下次启用会话时生效，探测设置在下次确认出口时生效。
 
 设置保存在当前用户目录。Windows 使用 `%APPDATA%\GuestGate\settings.json`，macOS 使用 `~/Library/Application Support/GuestGate/settings.json`。

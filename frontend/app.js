@@ -34,7 +34,8 @@ function displayPath(path = "") {
   return path.replace(/\\\\\?\\UNC\\/gi, "\\\\").replace(/\\\\\?\\(?=[a-z]:\\)/gi, "");
 }
 
-function setText(node, text) {
+const setText = i18n.setText;
+function setRawText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
@@ -44,7 +45,7 @@ function hasSelectedText(node) {
 }
 
 function setLiveText(node, text) {
-  if (node.textContent !== text && !hasSelectedText(node)) node.textContent = text;
+  if (!hasSelectedText(node)) setText(node, text);
 }
 
 let needsElevation = false;
@@ -63,8 +64,8 @@ function paintForm(fill = false) {
     formMode = mode;
   }
   el("config").classList.toggle("active-config", !!state?.Running);
-  setText(el("selected-name"), vm.Name);
-  setText(el("selected-path"), displayPath(vm.Path));
+  setRawText(el("selected-name"), vm.Name);
+  setRawText(el("selected-path"), displayPath(vm.Path));
   el("encrypted-note").hidden = !vm.Encrypted;
   const isolated = !row.prefs.AllowHostAccess;
   const switching = vm.NeedsSwitch;
@@ -196,9 +197,9 @@ function drawTiles() {
     if (!tile.hidden) visible.push(key);
     tile.classList.toggle("has-session",running);
     tile.title=displayPath(vm.Path);
-    setText(tile.querySelector("strong"), vm.Name);
+    setRawText(tile.querySelector("strong"), vm.Name);
     setText(tile.querySelector("small"), states[key]?.Running ? sessionBadge(states[key]).text : vm.CurrentNetwork);
-    setText(tile.querySelector(".tile-path"), names.get(vm.Name)>1 ? displayPath(vm.Path) : "");
+    setRawText(tile.querySelector(".tile-path"), names.get(vm.Name)>1 ? displayPath(vm.Path) : "");
   }
   setText(el("count"), hasMachineList ? String(count) : "");
   setText(el("active-count"), String(active));
@@ -207,7 +208,7 @@ function drawTiles() {
 }
 
 function createCard(key,state) {
-  const card=el("session").content.firstElementChild.cloneNode(true);
+  const card=i18n.register(el("session").content.firstElementChild.cloneNode(true));
   const list=card.querySelector("ol");
   state.Steps.forEach((_,i)=>{
     const line=el("setup-step").content.firstElementChild.cloneNode(true);
@@ -218,7 +219,7 @@ function createCard(key,state) {
     const row=machines.get(key);
     card.querySelector(".stop").disabled=true;
     try {await api.StopVM(row?.vm.Path || key);await updateStates();}
-    catch(e){card.querySelector(".session-error").textContent=String(e);card.querySelector(".stop").disabled=false;}
+    catch(e){setText(card.querySelector(".session-error"),String(e));card.querySelector(".stop").disabled=false;}
   };
   const probe=card.querySelector(".probe-upstream");
   probe.onclick=async()=>{
@@ -228,7 +229,7 @@ function createCard(key,state) {
     probe.disabled=true;
     setText(probe,"探测中…");
     try {await api.ProbeUpstream(machines.get(key)?.vm.Path || key);await updateStates();}
-    catch(e){error.textContent="无法发起探测："+String(e);}
+    catch(e){setText(error,"无法发起探测："+String(e));}
     finally {
       delete probe.dataset.sending;
       if (states[key]) showTelemetry(card,states[key]);
@@ -260,7 +261,7 @@ function showTelemetry(card, state) {
     setLiveText(panel.querySelector("."+name+"-rate"), formatBytes(stats[key+"Rate"]) + "/s");
     setLiveText(panel.querySelector("."+name+"-total"), "累计 " + formatBytes(stats[key+"Bytes"]));
   }
-  setLiveText(panel.querySelector(".server-address"), stats.Server);
+  setRawText(panel.querySelector(".server-address"), stats.Server);
   const health = stats.Health;
   const probe = panel.querySelector(".probe-upstream");
   const probing = !!stats.Probing || !!probe.dataset.sending;
@@ -273,7 +274,7 @@ function showTelemetry(card, state) {
     setText(row.querySelector("b"), labels[row.dataset.state] || "未探测");
     setText(row.querySelector("small"), probing ? "" : result?.Detail || (result?.State === "blocked" ? "上游代理服务检查失败" : ""));
   }
-  const checked = !probing && health?.CheckedAt ? "上次探测 " + new Date(health.CheckedAt * 1000).toLocaleTimeString("zh-CN",{hour12:false}) + " · " : "";
+  const checked = !probing && health?.CheckedAt ? "上次探测 " + new Date(health.CheckedAt * 1000).toLocaleTimeString(document.documentElement.lang,{hour12:false}) + " · " : "";
   setLiveText(panel.querySelector(".check-note"), checked + (stats.Server.startsWith("http://") ? "TCP 探测目标 " : "TCP / UDP 探测目标 ") + stats.DNS + ":53");
   setLiveText(panel.querySelector(".dial-error"), stats.LocalTCPError ? "本机 TCP 连接异常 · " + stats.LocalTCPError : "");
 }
@@ -287,8 +288,8 @@ function drawSessions() {
     const setup = card.querySelector(".setup");
     if (card.dataset.phase !== state.Phase) setup.open = state.Phase === "starting" || state.Phase === "error";
     card.dataset.phase=state.Phase;
-    setText(card.querySelector("h3"), vm?.Name || key.split(/[\\/]/).pop());
-    setText(card.querySelector(".path"), displayPath(vm?.Path || key));
+    setRawText(card.querySelector("h3"), vm?.Name || key.split(/[\\/]/).pop());
+    setRawText(card.querySelector(".path"), displayPath(vm?.Path || key));
     const done=state.Steps.filter(s=>s.State==="done" || s.State==="skipped").length;
     const badge = sessionBadge(state);
     card.dataset.tone = badge.tone;
@@ -315,8 +316,8 @@ function drawSessions() {
         node.dataset.state = status;
         const icon = node.querySelector(".step-state");
         const {label, path} = stepIcons[status];
-        icon.title = label;
-        icon.setAttribute("aria-label", label);
+        i18n.setAttribute(icon,"title",label);
+        i18n.setAttribute(icon,"aria-label",label);
         icon.querySelector("path").setAttribute("d", path);
       }
       setText(node.children[1], step.Title);
@@ -359,7 +360,8 @@ function showCaptureSettings() {
   captureRow = machines.get(selected);
   setText(el("capture-result"), "");
   setText(el("capture-storage-status"), "");
-  setText(el("capture-target"), captureRow ? captureRow.vm.Name + " · " + displayPath(captureRow.vm.Path) : "选择一台虚拟机后，可设置它的录制位置。");
+  if (captureRow) setRawText(el("capture-target"), captureRow.vm.Name + " · " + displayPath(captureRow.vm.Path));
+  else setText(el("capture-target"), "选择一台虚拟机后，可设置它的录制位置。");
   el("capture-dialog").showModal();
   refreshRecordingLocations();
 }
@@ -377,7 +379,7 @@ async function refreshRecordingLocations() {
   try {
     const paths = await api.RecordingLocations(row.vm.Path, root);
     if (ticket !== locationRequest) return;
-    setText(el("capture-directory"), displayPath(paths.Directory));
+    el("capture-directory").textContent = displayPath(paths.Directory);
     el("legacy-recordings").hidden = !paths.Legacy;
     el("legacy-recordings").title = displayPath(paths.Legacy || "");
     el("open-recordings").disabled = false;
@@ -456,7 +458,7 @@ function showMachineList(vms) {
   hasMachineList=true;
   drawTiles();paintForm();drawSessions();
   message.dataset.state=found.size ? "ready" : "empty";
-  message.textContent=found.size ? "" : "没有运行中的虚拟机。请在 VMware 中启动后刷新。";
+  setText(message,found.size ? "" : "没有运行中的虚拟机。请在 VMware 中启动后刷新。");
   el("machines").setAttribute("aria-busy","false");
 }
 
@@ -476,11 +478,12 @@ async function refresh() {
     networkNotice="正在检查虚拟网络…";
     paintForm();
   }
-  button.title = hasMachineList ? "正在刷新虚拟机列表" : "正在加载虚拟机列表";
-  button.setAttribute("aria-label", button.title);
+  const loading = hasMachineList ? "正在刷新虚拟机列表" : "正在加载虚拟机列表";
+  i18n.setAttribute(button,"title",loading);
+  i18n.setAttribute(button,"aria-label",loading);
   list.setAttribute("aria-busy","true");
   message.dataset.state="loading";
-  message.textContent=hasMachineList ? "正在刷新虚拟机列表…" : "正在查找运行中的虚拟机…";
+  setText(message,hasMachineList ? "正在刷新虚拟机列表…" : "正在查找运行中的虚拟机…");
   try {
     const vms=fusionHost ? await api.Machines() : await api.RefreshMachines(request);
     networkNotice="";
@@ -491,12 +494,13 @@ async function refresh() {
       networkNotice="虚拟网络检查未完成，请刷新重试。";
       paintForm();
     }
-    message.textContent=(hasMachineList ? "刷新未完成，保留已读取的列表。" : "无法获取虚拟机列表。")+String(e);
+    setText(message,(hasMachineList ? "刷新未完成，保留已读取的列表。" : "无法获取虚拟机列表。")+String(e));
   } finally {
     list.setAttribute("aria-busy","false");
     refreshBusy=button.disabled=false;
-    button.title = message.dataset.state === "error" ? "重新加载虚拟机列表" : "刷新虚拟机列表";
-    button.setAttribute("aria-label", button.title);
+    const label = message.dataset.state === "error" ? "重新加载虚拟机列表" : "刷新虚拟机列表";
+    i18n.setAttribute(button,"title",label);
+    i18n.setAttribute(button,"aria-label",label);
     if (refreshQueued) {
       refreshQueued=false;
       refresh();
@@ -550,15 +554,15 @@ function showCleanup(report) {
     const path=document.createElement("small"), detail=document.createElement("p");
     name.textContent=row?.vm.Name || key.split(/[\\/]/).pop();
     path.className="path";path.textContent=displayPath(row?.vm.Path || key);
-    detail.textContent=status;
+    setText(detail,status);
     item.append(name,path,detail);
     return item;
   });
   el("close-list").replaceChildren(...items);
   const failed=report.Done && report.Failed;
-  el("close-title").textContent=failed ? "退出清理遇到问题" : "正在退出 GuestGate";
-  el("close-note").textContent=failed ? "工作进程已退出，请查看下方错误。" :
-    report.Done ? "清理已完成。" : "正在结束代理会话，完成后窗口会自动关闭。";
+  setText(el("close-title"),failed ? "退出清理遇到问题" : "正在退出 GuestGate");
+  setText(el("close-note"),failed ? "工作进程已退出，请查看下方错误。" :
+    report.Done ? "清理已完成。" : "正在结束代理会话，完成后窗口会自动关闭。");
   el("close-finish").hidden=!failed;
 }
 el("closing").oncancel=event=>event.preventDefault();

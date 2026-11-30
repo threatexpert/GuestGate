@@ -25,6 +25,7 @@ func TestPersistAndValidateSettings(t *testing.T) {
 		t.Fatal("reading defaults wrote to disk")
 	}
 	want.DNS = "1.1.1.1"
+	want.Language = "en"
 	want.CNSites = []string{"https://custom.example.cn/ip"}
 	want.OtherSites = []string{"https://custom.example/ip"}
 	want.LANAddress = "192.168.7.1"
@@ -33,6 +34,7 @@ func TestPersistAndValidateSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*Settings){
+		func(s *Settings) { s.Language = "invalid" },
 		func(s *Settings) { s.DNS = "bad" }, func(s *Settings) { s.CNSites = nil },
 		func(s *Settings) { s.OtherSites = []string{"https://example.cn"} },
 		func(s *Settings) { s.CNSites = []string{"http://example.cn"} },
@@ -53,7 +55,7 @@ func TestPersistAndValidateSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = Load()
-	if err != nil || got.QueryTimeout != Defaults().QueryTimeout || got.DNS != want.DNS {
+	if err != nil || got.QueryTimeout != Defaults().QueryTimeout || got.DNS != want.DNS || got.Language != "system" {
 		t.Fatal(got, err)
 	}
 	for _, tc := range []struct {

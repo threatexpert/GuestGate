@@ -37,8 +37,9 @@ function createProxyEditor(input, toggle, change) {
     if (input.value !== text) input.value = text;
     toggle.hidden = !ranges.length;
     toggle.setAttribute("aria-pressed", String(revealed));
-    toggle.title = revealed ? "隐藏代理密钥" : "显示代理密钥";
-    toggle.setAttribute("aria-label", toggle.title);
+    const label = revealed ? "隐藏代理密钥" : "显示代理密钥";
+    i18n.setAttribute(toggle, "title", label);
+    i18n.setAttribute(toggle, "aria-label", label);
   }
   // Map caret positions between the real URL and its fixed-width masks.
   function position(index, fromDisplay) {

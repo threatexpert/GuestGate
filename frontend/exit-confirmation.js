@@ -10,7 +10,7 @@
     setText(row.querySelector("dt span"), probe.Address ? "（" + probe.Address + "）" : "");
     const labels = {risk: "存在泄露风险", clear: "未发现风险", skipped: "未检测"};
     setText(row.querySelector("strong"), labels[probe.State] || "未检测");
-    row.title = probe.Detail || "";
+    i18n.setAttribute(row,"title",probe.Detail || "");
     setText(row.querySelector("small"), probe.State === "skipped" ? probe.Detail : "");
   }
 
@@ -50,12 +50,12 @@
       }
       currentID = prompt.ID;
       const vm = machines.get(vmKey(prompt.VM))?.vm;
-      setText(el("exit-machine"), vm?.Name || prompt.VM.split(/[\\/]/).pop());
-      setText(el("exit-path"), displayPath(prompt.VM));
+      setRawText(el("exit-machine"), vm?.Name || prompt.VM.split(/[\\/]/).pop());
+      setRawText(el("exit-path"), displayPath(prompt.VM));
       setText(el("exit-title"), prompt.Switching ? "确认新上游的出口 IP" : "确认出口 IP");
       setText(el("exit-ip"), prompt.IP);
       setText(el("exit-location"), prompt.Location);
-      setText(el("exit-server"), prompt.Server);
+      setRawText(el("exit-server"), prompt.Server);
       setText(el("exit-source"), prompt.Source);
       setText(el("exit-error"), "");
       cancel.disabled = false;

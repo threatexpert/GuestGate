@@ -14,7 +14,7 @@ function initRouteDialog() {
     el("switch-verify").checked = !row.prefs.SkipExitConfirmation;
     el("route-fields").hidden = !change;
     setText(el("route-title"), change ? "切换上游代理" : "断开这台虚拟机的全部连接");
-    setText(el("route-machine"), row.vm.Name + " · " + displayPath(row.vm.Path));
+    setRawText(el("route-machine"), row.vm.Name + " · " + displayPath(row.vm.Path));
     setText(el("route-impact"), change
       ? "确认后断开当前 TCP 和 UDP 会话，新连接全部使用新上游。核对期间仍使用原上游；跳过核对将直接切换。"
       : "将断开这台虚拟机的所有连接（含筛选范围外的连接及 SOCKS5 的 UDP 控制连接）。虚拟机网关继续运行，应用可通过当前上游重新连接。");
@@ -120,7 +120,7 @@ function paintSessionControls(card,state) {
     status.title = folder.title = displayPath(directory);
   }
   setText(card.querySelector(".recording-error"),state.RecordingError || "");
-  if (state.RecordingError && feedback.textContent === state.RecordingError) setText(feedback,"");
+  if (state.RecordingError && feedback.textContent === i18n.translate(state.RecordingError)) setText(feedback,"");
 }
 
 let showConnectionList, refreshConnectionList, syncConnectionDialog;
@@ -153,13 +153,14 @@ function initConnectionDialog() {
       setText(el("connections-count"), "活动连接 "+page.Total+" 条 · 其中 UDP 控制连接 "+page.Controls+" 条");
       const rows = (page.Items || []).map(conn => {
         const tr = document.createElement("tr");
-        for (const value of [conn.Kind,conn.Guest || "—",conn.Local,conn.Target,new Date(conn.Since).toLocaleTimeString("zh-CN",{hour12:false})]) {
+        setText(tr.insertCell(), conn.Kind);
+        for (const value of [conn.Guest || "—",conn.Local,conn.Target,new Date(conn.Since).toLocaleTimeString(document.documentElement.lang,{hour12:false})]) {
           tr.insertCell().textContent = value;
         }
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = "断开";
-        button.setAttribute("aria-label","断开 "+conn.Kind+" "+conn.Target+"，本地 "+conn.Local);
+        setText(button,"断开");
+        i18n.setAttribute(button,"aria-label","断开 "+conn.Kind+" · "+conn.Target+"，本地 "+conn.Local);
         button.onclick = async () => {
           const original = target;
           button.disabled = true;
@@ -178,7 +179,7 @@ function initConnectionDialog() {
       next.disabled = offset + rows.length >= page.Matched;
       all.disabled = page.Total === 0;
       const position = rows.length ? (offset+1)+"–"+(offset+rows.length)+" / "+page.Matched+" 条" : page.Total ? "没有匹配的连接" : "当前没有活动连接";
-      setText(status,position+" · 刷新于 "+new Date().toLocaleTimeString("zh-CN",{hour12:false}));
+      setText(status,position+" · 刷新于 "+new Date().toLocaleTimeString(document.documentElement.lang,{hour12:false}));
     } catch(e) {
       if (ticket === revision) { invalidate(); setText(el("connections-count"),""); setText(status,String(e)); }
     }
@@ -190,7 +191,7 @@ function initConnectionDialog() {
     invalidate();
     offset = 0;
     query.value = kind.value = "";
-    setText(el("connections-machine"),row.vm.Name+" · "+displayPath(row.vm.Path));
+    setRawText(el("connections-machine"),row.vm.Name+" · "+displayPath(row.vm.Path));
     setText(el("connections-count"),"");
     setText(status,"正在读取活动连接…");
     dialog.showModal();
