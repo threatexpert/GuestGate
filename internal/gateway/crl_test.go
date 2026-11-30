@@ -29,7 +29,7 @@ func TestCRLOnVirtualGateway(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	wire := channel.New(64, 1500, "")
-	g := &gateway{link: channel.New(64, 1500, ""), isolated: true, ip: netip.MustParseAddr("192.0.2.77"), activity: new(activityBatch)}
+	g := &gateway{link: channel.New(64, 1500, ""), ip: netip.MustParseAddr("192.0.2.77"), activity: new(activityBatch)}
 	proxy, requests := controlledSOCKS(t)
 	route, err := upstream.Parse(proxy)
 	if err != nil {

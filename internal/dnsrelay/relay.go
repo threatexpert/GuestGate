@@ -97,6 +97,9 @@ func (r *Relay) Exchange(ctx context.Context, target netip.AddrPort, query []byt
 	if len(query) < 12 || len(query) > 65535 {
 		return nil, errors.New("invalid DNS message length")
 	}
+	if reply, ok := r.upstream.FakeIPs.Answer(query); ok {
+		return reply, nil
+	}
 	r.mu.Lock()
 	a := r.verified
 	r.mu.Unlock()

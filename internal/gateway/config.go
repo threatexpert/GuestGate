@@ -10,6 +10,7 @@ import (
 
 type Config struct {
 	VM, Proxy, RESTPassword, DNS string
+	FakeIP                       bool
 	AllowHostAccess              bool
 	RecordTraffic                bool
 	RecordingRoot                string

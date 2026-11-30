@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"guestgate/internal/capture"
+	"guestgate/internal/fakeip"
 	"guestgate/internal/upstream"
 )
 
@@ -184,9 +185,6 @@ func (m *manager) prepare(ctx context.Context, cfg Config, p *setupProgress) (VM
 		}
 		var dev string
 		if !cfg.AllowHostAccess {
-			if hostDestination(dns.AsSlice()) {
-				return v, "", errors.New("隔离模式无法使用宿主机 DNS")
-			}
 			if err = m.isolatedNetwork(&v, vms, false); err != nil {
 				if v.IsOwnNetwork {
 					_, disconnectErr := v.vmCommand("disconnectNamedDevice", v.Path, v.device)
@@ -242,7 +240,7 @@ func (m *manager) prepare(ctx context.Context, cfg Config, p *setupProgress) (VM
 				_, disconnectErr := v.vmCommand("disconnectNamedDevice", v.Path, v.device)
 				return v, "", errors.Join(err, disconnectErr)
 			}
-			p.step(selectNetwork, "done", "已接入隔离网络（"+strings.Replace(v.Network, "vmnet", "VMnet", 1)+"）。虚拟机无法访问宿主机端口，上网必须通过代理。")
+			p.step(selectNetwork, "done", "已接入隔离网络（"+strings.Replace(v.Network, "vmnet", "VMnet", 1)+"）。虚拟机已断开与宿主机的直连，对外连接经上游代理。")
 			p.state.IsolatedNetwork = v.Network
 		} else if v.NeedsSwitch {
 			p.step(selectNetwork, "active", "正在将虚拟机网卡切换到共享仅主机网络（VMnet1）。")
@@ -290,6 +288,10 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if v.controlShell != 0 {
 		defer windows.CloseHandle(v.controlShell)
 	}
+	if err != nil {
+		return err
+	}
+	client.FakeIPs, err = fakeip.New(cfg.FakeIP, v.subnet, v.dns)
 	if err != nil {
 		return err
 	}

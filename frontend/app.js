@@ -79,15 +79,16 @@ function paintForm(fill = false) {
     fields.dns.value = row.prefs.DNS;
     fields.rest.value = row.prefs.RESTPassword || "";
     fields.blockHost.checked=isolated;
+    fields.fakeIP.checked=!!row.prefs.FakeIP;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
   }
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
-  for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
   el("capture-help").hidden=!row.prefs.RecordTraffic;
   el("switch-note").hidden = !!state?.Running;
   setText(el("switch-note"), isolated
-    ? "停止代理后，虚拟机无法直接上外网，也无法访问宿主机端口。"
+    ? "停止代理后，虚拟机无法直接上外网，也无法直连宿主机端口。"
     : "停止代理后，虚拟机无法直接上外网，仍可访问宿主机对它开放的端口。");
   el("rest-label").hidden = !needsREST;
   setText(el("save-state"), row.saveStatus);
@@ -294,7 +295,7 @@ function drawSessions() {
     setText(card.querySelector(".phase"), badge.text);
     paintSessionControls(card,state);
     card.querySelector(".isolation-status").hidden = !(state.Running && state.Phase === "ready");
-    setText(card.querySelector(".isolation-status span"), state.IsolatedNetwork ? "专用隔离网络 · 外网仅经代理，宿主机端口已阻断" : "共享仅主机网络 · 未阻断宿主机端口访问");
+    setText(card.querySelector(".isolation-status span"), state.IsolatedNetwork ? "专用隔离网络 · 对外连接经上游代理" : "共享仅主机网络 · 可直连宿主机开放的端口");
     const help = card.querySelector(".guest-help");
     help.hidden = !(state.Phase === "starting" && state.ShowGuestHelp);
     if (!help.hidden) {
@@ -333,7 +334,7 @@ function drawSessions() {
 form.oninput=()=>{
   const row=machines.get(selected);
   if (!row?.loaded) return;
-  row.prefs={...row.prefs,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
+  row.prefs={...row.prefs,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
   row.error=""; save(row);paintForm();
 };
 el("export-ca").onclick=async()=>{
@@ -507,12 +508,9 @@ async function updateStates() {
   const ticket=++stateRequest;
   const next=await api.States();
   if (ticket!==stateRequest) return;
-  const networkChanged=Object.entries(next).some(([key,s])=>{
-    const old=states[key];
-    return (old?.Running && !s.Running) || (s.Steps[1].State==="done" && old?.Steps[1].State!=="done");
-  });
+  const sessionEnded=Object.entries(next).some(([key,s])=>states[key]?.Running && !s.Running);
   states=next;syncConnectionDialog();drawSessions();drawTiles();paintForm();
-  if (networkChanged) refresh();
+  if (sessionEnded) refresh();
 }
 
 async function poll() {

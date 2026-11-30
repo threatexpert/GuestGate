@@ -115,23 +115,8 @@ func serve(conn *net.UnixConn, key string, guest net.HardwareAddr, dns netip.Add
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				conn.SetReadDeadline(time.Now())
-				return
-			case <-ticker.C:
-				current, e := sharedBridge(prefix)
-				if e != nil || current.Index != nic.Index || forwardingOff() != nil {
-					conn.SetReadDeadline(time.Now())
-					return
-				}
-			}
-		}
-	}()
+	stopRead := context.AfterFunc(ctx, func() { conn.SetReadDeadline(time.Now()) })
+	defer stopRead()
 	b := make([]byte, 1518)
 	for {
 		var n uint16

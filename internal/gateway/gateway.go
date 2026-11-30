@@ -46,7 +46,6 @@ type gatewayHandler struct {
 	intercepted int
 	drainingCA  *capture.Recorder
 	activity    *activityBatch
-	isolated    bool
 	*tunnel.DeferredTCPHandler
 
 	localTCPError atomic.Pointer[string]
@@ -87,7 +86,11 @@ func (h *gatewayHandler) dialCRL(serve func(net.Conn)) (net.Conn, error) {
 func (h *gatewayHandler) DialTCP(ctx context.Context, id stack.TransportEndpointID) (net.Conn, error) {
 	// The deferred forwarder creates the guest endpoint only after this returns.
 	// Both SOCKS5 and HTTP dialers wait for the upstream CONNECT reply.
-	destination := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
+	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	if !ok {
+		return nil, errors.New("无效的目的地址")
+	}
+	peer := netip.AddrPortFrom(ip.Unmap(), id.LocalPort)
 	if h.isGateway(id.LocalAddress.AsSlice()) {
 		if id.LocalPort == 80 {
 			if r := h.crlRecorder(); r != nil {
@@ -103,10 +106,11 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, id stack.TransportEndpoint
 		}
 		return nil, errors.New("虚拟网关未开放此端口")
 	}
-	if h.isolated && hostDestination(id.LocalAddress.AsSlice()) {
-		h.activity.add("阻断", "TCP "+destination+" · 隔离策略")
-		err := errors.New("隔离策略阻断宿主机地址")
-		h.gateway.recording().Failed(destination, false, err)
+	if id.LocalPort == 53 && h.dialer.FakeIPs != nil && !h.dialer.FakeIPs.Contains(ip) {
+		return h.dns.OpenTCP(h.ctx, peer), nil
+	}
+	destination, err := h.dialer.FakeIPs.Target(peer)
+	if err != nil {
 		return nil, err
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, proxyTCPTimeout)
@@ -187,7 +191,8 @@ func (h *gatewayHandler) HandleTCPConnected(guest adapter.TCPConn, remote net.Co
 		h.flowMu.Unlock()
 	}
 	id := guest.ID()
-	dst := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
+	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	dst, _ := h.dialer.FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
 	if !h.launch(func() {
 		defer release()
 		if err := recorder.Relay(h.ctx, guest, remote, dst, "http://"+h.gateway.ip.String()+recorder.CRLPath()); err != nil && h.ctx.Err() == nil {
@@ -206,14 +211,8 @@ func (h *gatewayHandler) HandleUDP(c adapter.UDPConn) {
 		c.Close()
 		return
 	}
-	if h.isolated && hostDestination(id.LocalAddress.AsSlice()) {
-		dst := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
-		h.activity.add("阻断", "UDP "+dst+" · 隔离策略")
-		h.gateway.recording().Failed(dst, true, errors.New("隔离策略阻断宿主机地址"))
-		c.Close()
-		return
-	}
-	if id.LocalPort != 53 {
+	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	if id.LocalPort != 53 || h.dialer.FakeIPs.Contains(ip) {
 		h.DeferredTCPHandler.HandleUDP(c)
 		return
 	}
@@ -268,7 +267,6 @@ type gateway struct {
 	system             *rpc.Client
 	capture            *atomic.Pointer[capture.Recorder]
 	activity           *activityBatch
-	isolated           bool
 	addresses          gatewayAddresses
 	guest, mac         net.HardwareAddr
 	ip                 netip.Addr
@@ -444,13 +442,21 @@ type activityProxy struct {
 }
 
 func (p activityProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
-	return p.client.DialContext(ctx, "tcp", m.DestinationAddress())
+	target, err := p.client.FakeIPs.Target(netip.AddrPortFrom(m.DstIP, m.DstPort))
+	if err != nil {
+		return nil, err
+	}
+	return p.client.DialContext(ctx, "tcp", target)
 }
 
 func (p activityProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
-	dst := m.DestinationAddress()
+	peer := netip.AddrPortFrom(m.DstIP, m.DstPort)
+	dst, err := p.client.FakeIPs.Target(peer)
+	if err != nil {
+		return nil, err
+	}
 	p.activity.add("UDP", dst+" · 请求转发")
-	conn, err := p.client.DialPacket(upstream.WithPurpose(p.ctx, upstream.UDPControl, dst))
+	conn, err := p.client.DialGuestPacket(upstream.WithPurpose(p.ctx, upstream.UDPControl, dst), peer)
 	if err != nil {
 		p.activity.add("错误", "UDP "+dst+" · "+err.Error())
 		p.gateway.recording().Failed(dst, true, err)
@@ -467,7 +473,7 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 	t := tunnel.New(activityProxy{g, client, child, g.activity}, statistic.DefaultManager)
 	t.ProcessAsync()
 
-	h := &gatewayHandler{gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity, isolated: g.isolated, DeferredTCPHandler: tunnel.NewDeferredTCPHandler(child, t), dialer: client, ctx: child}
+	h := &gatewayHandler{gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity, DeferredTCPHandler: tunnel.NewDeferredTCPHandler(child, t), dialer: client, ctx: child}
 	h.dns = dnsrelay.New(child, client)
 	s, e := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: h, RejectIPv6: true, DeferredTCP: &core.DeferredTCPConfig{Context: child}})
 	if e != nil {
@@ -515,7 +521,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	if e != nil {
 		return e
 	}
-	g := gateway{system: m.system, capture: active, activity: p.activity, isolated: v.isolated, guest: guest, addresses: v.scope}
+	g := gateway{system: m.system, capture: active, activity: p.activity, guest: guest, addresses: v.scope}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	route, e := g.newForwarding(child, client)
@@ -574,10 +580,6 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 		defer close(reconnected)
 		reconnected <- renewLink(v)
 	}()
-	guardFailure := make(chan error, 1)
-	guardDone := make(chan struct{})
-	go func() { defer close(guardDone); m.watchNetwork(child, v, guardFailure) }()
-	defer func() { cancel(); <-guardDone }()
 	var linkErr error
 	var nextLeaseRead time.Time
 	var linkResult <-chan error = reconnected
@@ -585,10 +587,6 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	defer ticker.Stop()
 	for {
 		select {
-		case err := <-guardFailure:
-			cancel()
-			<-route.sent
-			return err
 		case <-p.activity.flush:
 			p.report(p.state)
 		case cmd := <-session.commands:
@@ -622,6 +620,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 						res.Error = err.Error()
 						break
 					}
+					c.FakeIPs = route.client.FakeIPs
 					next, err := g.newForwarding(child, c)
 					if err != nil {
 						res.Error = err.Error()
@@ -696,7 +695,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 				}
 			}
 			up := g.upBytes.Load()
-			if up == 0 && !now.Before(nextLeaseRead) {
+			if p.state.Phase == "starting" && up == 0 && !now.Before(nextLeaseRead) {
 				if observed := currentLease(v, since, now); observed.IsValid() {
 					lease = observed
 				}

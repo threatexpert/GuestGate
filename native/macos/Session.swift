@@ -4,13 +4,13 @@ import Darwin
 final class FusionSession {
     private let lock = NSLock()
     private var stopping = false
-    private var networkError: String?
     private var child: Process?
     private var control: FileHandle?
     private let vm, proxy, dns: String
-    private let shared: Bool
+    private let shared, fakeIP: Bool
     let report: (Int, String, String) -> Void
-    init(vm:String,proxy:String,dns:String,shared:Bool,report:@escaping(Int,String,String)->Void) {
+    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,report:@escaping(Int,String,String)->Void) {
+        self.fakeIP=fakeIP
         self.shared=shared;self.vm=vm;self.proxy=proxy;self.dns=dns;self.report=report
     }
     func command(_ line: String) throws {
@@ -24,16 +24,6 @@ final class FusionSession {
         lock.lock();stopping=true;let process=child;lock.unlock()
         if let process, process.isRunning { process.terminate() }
     }
-    private func networkChanged(_ message:String) {
-        lock.lock()
-        guard !stopping, networkError == nil else {lock.unlock();return}
-        networkError=message
-        let engine=child
-        lock.unlock()
-        if let engine,engine.isRunning {engine.terminate()}
-    }
-    private var networkFailure:String? {lock.lock();defer{lock.unlock()};return networkError}
-
     var cancelled: Bool {lock.lock();defer{lock.unlock()};return stopping}
     private func check() throws { if cancelled {throw Failure("会话已停止")} }
 
@@ -121,16 +111,12 @@ final class FusionSession {
             lock.lock();child=nil;control=nil;lock.unlock()
         }
         try check()
-        var cfg=["VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
+        var cfg: [String:Any]=["FakeIP":fakeIP,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)
         try config.fileHandleForWriting.write(contentsOf:json)
         let reader=log.fileHandleForReading
         var pending=Data(),attached=false
-        var monitor:DispatchSourceTimer?
-        defer {monitor?.cancel()}
-        let credential=password
-        let originalMAC=nic.mac
         while !cancelled {
             let data=reader.availableData
             if data.isEmpty {break}
@@ -149,21 +135,6 @@ final class FusionSession {
                     try check();report(3,"本地网关已就绪，虚拟机将使用 \(fields[1]) 作为默认网关",iface)
                     try fusion.attach(vm,nic,password,iface)
                     attached=true
-                    // Verify the live Fusion binding if the operator edits the NIC outside GuestGate.
-                    let timer=DispatchSource.makeTimerSource(queue:DispatchQueue(label:"GuestGate.Fusion.binding"))
-                    timer.schedule(deadline:.now()+3,repeating:3)
-                    timer.setEventHandler { [weak self] in
-                        guard let self,!self.cancelled else {return}
-                        do {
-                            guard let current=try fusion.readNIC(self.vm,credential),
-                                  current.mac==originalMAC, current.connectionStatus=="connected",
-                                  Fusion.bound(current,to:iface) else {
-                                self.networkChanged("Fusion 网卡已断开或切换到其他网络。代理已停止，请核对当前网卡，NAT 或桥接可能直接联网。")
-                                return
-                            }
-                        } catch {self.networkChanged("无法复核 Fusion 网卡，代理会话已停止")}
-                    }
-                    monitor=timer;timer.resume()
                     report(4,"等待虚拟机接入 · 网关 \(fields[1]) · DNS \(fields[3])",iface)
                 } else if attached && line.hasPrefix("LEASE ") {
                     report(4,"已通过 DHCP 为虚拟机分配 IP 地址 \(line.dropFirst(6))",iface)
@@ -173,7 +144,6 @@ final class FusionSession {
             }
             if pending.count>65536 {throw Failure("网关状态数据无效")}
         }
-        if let why=networkFailure {throw Failure(why)}
         if !cancelled {throw Failure("虚拟网卡或代理引擎已退出，网络通道已关闭")}
     }
 }

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -19,6 +18,7 @@ import (
 	"guestgate/internal/telemetry"
 
 	"guestgate/internal/dnsrelay"
+	"guestgate/internal/fakeip"
 	"guestgate/internal/settings"
 	"guestgate/internal/upstream"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -27,7 +27,10 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-type Config struct{ VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string }
+type Config struct {
+	VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string
+	FakeIP                                                        bool
+}
 
 type frameWire struct {
 	io.ReadWriteCloser
@@ -49,30 +52,17 @@ type proxyClient struct {
 	client *upstream.Client
 }
 
-func checkRemote(addr netip.Addr) error {
-	if !addr.IsValid() || !addr.Unmap().IsGlobalUnicast() {
-		return errors.New("严格隔离禁止访问此地址")
-	}
-	_, addresses, err := localNetworks()
-	if err != nil || addresses[addr.Unmap()] {
-		return errors.New("严格隔离禁止访问宿主机地址")
-	}
-	return nil
-}
-
 func (p proxyClient) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
-	if err := checkRemote(m.DstIP); err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 26*time.Second)
 	defer cancel()
-	return p.client.DialContext(ctx, "tcp", m.DestinationAddress())
-}
-func (p proxyClient) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
-	if err := checkRemote(m.DstIP); err != nil {
+	target, err := p.client.FakeIPs.Target(netip.AddrPortFrom(m.DstIP, m.DstPort))
+	if err != nil {
 		return nil, err
 	}
-	return p.client.DialPacket(p.ctx)
+	return p.client.DialContext(ctx, "tcp", target)
+}
+func (p proxyClient) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
+	return p.client.DialGuestPacket(p.ctx, netip.AddrPortFrom(m.DstIP, m.DstPort))
 }
 
 type dnsHandler struct {
@@ -86,12 +76,12 @@ type dnsHandler struct {
 
 func (h *dnsHandler) HandleUDP(c adapter.UDPConn) {
 	id := c.ID()
-	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok || checkRemote(ip) != nil {
+	dst, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	if !ok {
 		c.Close()
 		return
 	}
-	if id.LocalPort != 53 {
+	if id.LocalPort != 53 || h.client.FakeIPs.Contains(dst) {
 		h.DeferredTCPHandler.HandleUDP(c)
 		return
 	}
@@ -106,11 +96,7 @@ func (h *dnsHandler) HandleUDP(c adapter.UDPConn) {
 		defer c.Close()
 		stop := context.AfterFunc(h.ctx, func() { c.Close() })
 		defer stop()
-		ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-		if !ok {
-			return
-		}
-		target := netip.AddrPortFrom(ip.Unmap(), 53)
+		target := netip.AddrPortFrom(dst.Unmap(), 53)
 		msg := make([]byte, 65535)
 		for {
 			c.SetReadDeadline(time.Now().Add(30 * time.Second))
@@ -131,23 +117,22 @@ func (h *dnsHandler) HandleUDP(c adapter.UDPConn) {
 	}()
 }
 
-func localNetworks() (prefixes []netip.Prefix, addresses map[netip.Addr]bool, err error) {
+func localNetworks() ([]netip.Prefix, error) {
 	all, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	addresses = make(map[netip.Addr]bool)
+	var prefixes []netip.Prefix
 	for _, a := range all {
 		p, e := netip.ParsePrefix(a.String())
 		if e != nil {
 			continue
 		}
-		addresses[p.Addr().Unmap()] = true
 		if p.Addr().Is4() {
 			prefixes = append(prefixes, p.Masked())
 		}
 	}
-	return prefixes, addresses, nil
+	return prefixes, nil
 }
 
 func chooseSubnet(vm string, dns netip.Addr, excludes []netip.Prefix) (netip.Prefix, error) {
@@ -199,13 +184,6 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	if err != nil || len(gmac) != 6 || bytes.Equal(cmac, gmac) {
 		return errors.New("网关 MAC 无效")
 	}
-	prefixes, hosts, err := localNetworks()
-	if err != nil {
-		return err
-	}
-	if hosts[dns] {
-		return errors.New("严格隔离模式不能使用宿主机 DNS 地址")
-	}
 	shared := cfg.SharedPrefix != ""
 	var prefix netip.Prefix
 	var gw, guestIP netip.Addr
@@ -217,6 +195,10 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 			return errors.New("共享网段配置无效")
 		}
 	} else {
+		prefixes, err := localNetworks()
+		if err != nil {
+			return err
+		}
 		prefix, err = chooseSubnet(cfg.VM, dns, append(prefixes, routes...))
 		if err != nil {
 			return err
@@ -228,6 +210,10 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		guestIP = netip.AddrFrom4(base)
 	}
 
+	client.FakeIPs, err = fakeip.New(cfg.FakeIP, prefix, dns)
+	if err != nil {
+		return err
+	}
 	s := segment{cmac, gmac, guestIP, gw, dns, prefix}
 	w := &frameWire{ReadWriteCloser: wire}
 	stopIO := context.AfterFunc(ctx, func() { wire.Close() })
@@ -258,7 +244,6 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	}
 	report("READY " + gw.String() + " " + clientLabel + " " + dns.String())
 	var firstLease sync.Once
-	var hostExpiry time.Time
 	for {
 		var f []byte
 		select {
@@ -327,16 +312,6 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 			}
 			dst := netip.AddrFrom4([4]byte(p[16:20]))
 			if !dst.IsGlobalUnicast() || prefix.Contains(dst) || dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-				continue
-			}
-			if time.Now().After(hostExpiry) {
-				_, hosts, err = localNetworks()
-				if err != nil {
-					return fmt.Errorf("无法核对宿主机地址: %w", err)
-				}
-				hostExpiry = time.Now().Add(time.Second)
-			}
-			if hosts[dst] {
 				continue
 			}
 			if !online {

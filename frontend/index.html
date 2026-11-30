@@ -11,7 +11,7 @@
   <li><strong>先切断外网：</strong> <span id="guide-network">将虚拟机网卡设为仅主机模式（Host-Only）或隔离模式，从底层剥夺其直连公网的能力。</span></li>
   <li><strong>单点搭桥：</strong> GuestGate 通过宿主机的底层网络接口，在虚拟机网卡所连接的虚拟网络上直接读写数据包，再用 tun2socks 将对外流量透明转发至指定的上游代理。</li>
 </ol>
-<p class="guide-result"><strong>可靠性闭环：</strong> GuestGate 是虚拟机通往外部的唯一桥梁。无论代理服务停止、程序意外退出还是上游节点故障，桥梁断开即刻彻底断网。</p>
+<p class="guide-result"><strong>可靠性闭环：</strong> GuestGate 是虚拟机通往外部的唯一桥梁。虚拟机保持所选网卡配置时，代理停止即失去经网关的外网连接。运行中手动改接 NAT、桥接或新增网卡，可能产生直连。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
 </dialog>
 <dialog id="network-modes-dialog" class="app-dialog" aria-labelledby="network-modes-title">
@@ -19,10 +19,20 @@
 <table class="network-modes">
 <thead><tr><th scope="col">网络行为</th><th scope="col">严格隔离模式</th><th scope="col">仅主机模式</th></tr></thead>
 <tbody>
-<tr><th scope="row">虚拟机互访</th><td>无法访问。</td><td>同一仅主机网段内可直接互访。</td></tr>
-<tr><th scope="row">虚拟机访问宿主机</th><td>无法访问。</td><td>可访问宿主机对该网段开放且防火墙放行的端口。</td></tr>
+<tr><th scope="row">虚拟机直接互访</th><td>无法访问。</td><td>同一仅主机网段内可直接互访。</td></tr>
+<tr><th scope="row">虚拟机直连宿主机</th><td>无法访问。</td><td>可访问宿主机对该网段开放且防火墙放行的端口。</td></tr>
 </tbody></table>
-<p class="guide-result">两种模式都通过指定的上游代理访问外网。停止代理后，网卡仍留在所选网络，本地互访范围见上表。</p>
+<p class="guide-result">两种模式下，经网关转发的目标地址均由上游代理决定是否可达。停止代理后，网卡仍留在所选网络，本地互访范围见上表。</p>
+<form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
+</dialog>
+<dialog id="fakeip-dialog" class="app-dialog" aria-labelledby="fakeip-title">
+<h2 id="fakeip-title">FakeIP 的原理与优缺点</h2>
+<p>虚拟机查询网站的 IPv4 地址时，GuestGate 会为普通 A 查询返回一个合成地址，并记住对应的域名。应用连接这个地址时，GuestGate 将域名和端口交给上游代理，由上游解析并连接网站。</p>
+<ul class="guide-body">
+  <li><strong>首次访问可能更快。</strong> 客户机可以立即开始连接，省去单独经代理查询 A 记录的往返。代理延迟较高时收益更明显；已有缓存或直接按 IP 访问时，收益有限。</li>
+  <li><strong>看到的 DNS 结果会改变。</strong> 普通 AAAA 查询返回空应答。不存在的域名也可能先得到合成 IPv4，直到连接时才报错。分析样本时，如果需要记录真实 IP 或观察“域名不存在”（NXDOMAIN），请关闭 FakeIP。</li>
+</ul>
+<p>DNS 服务器仍用于 TXT、MX 等需要真实应答的查询和上游连通性探测。应用自带的加密 DNS（DoH、DoT）继续经代理转发。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
 </dialog>
 <main class="workspace">
@@ -57,6 +67,10 @@
 </div><div class="mode-option">
 <label class="host-policy"><input type="checkbox" name="blockHost" checked><span id="mode-label">启用严格隔离模式（不勾选则使用仅主机模式）</span></label>
 <a class="capture-link" href="#network-modes-dialog" aria-haspopup="dialog" aria-controls="network-modes-dialog">两种模式的说明</a>
+</div>
+<div class="mode-option">
+<label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
+<a class="capture-link" href="#fakeip-dialog" aria-haspopup="dialog" aria-controls="fakeip-dialog">原理与优缺点</a>
 </div>
 <label class="host-policy"><input type="checkbox" name="confirmExit" checked>启动时确认出口IP</label>
 <section class="capture-config" aria-labelledby="capture-heading">

@@ -7,21 +7,28 @@ import (
 	"testing"
 )
 
-func TestIsolatedProxyDestinations(t *testing.T) {
-	for _, literal := range []string{"127.0.0.1", "0.0.0.0", "169.254.3.4", "255.255.255.255", "224.0.0.251", "::1"} {
-		if !hostDestination(netip.MustParseAddr(literal).AsSlice()) {
-			t.Errorf("accepted %s", literal)
-		}
-	}
+func TestGuestDNSAtHostAddressUsesProxy(t *testing.T) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !hostDestination(n.IP) {
-			t.Errorf("accepted host IP %s", n.IP)
+	for _, addr := range addrs {
+		prefix, err := netip.ParsePrefix(addr.String())
+		if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsGlobalUnicast() {
+			continue
 		}
+		proxy := dnsListener(t)
+		g, _ := dnsStack(t, proxy, "", "")
+		target := prefix.Addr()
+		if target == g.ip {
+			continue
+		}
+		q := guestDNSQuery(t, g, target.String(), 44000, 'x')
+		answerTCPDNS(t, acceptDNSControl(t, proxy, 0), netip.AddrPortFrom(target, 53), q)
+		expectGuestDNS(t, g, target.String(), 44000, q)
+		return
 	}
+	t.Skip("no routable host IPv4 address")
 }
 
 func TestIsolatedAssignmentIdentity(t *testing.T) {

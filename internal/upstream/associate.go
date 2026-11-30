@@ -3,10 +3,13 @@ package upstream
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,6 +193,9 @@ func (p *Client) CheckSOCKS(ctx context.Context) error {
 }
 
 type packetConn struct {
+	// Each mapped guest flow owns one association to one domain and port.
+	domain socks5.Addr
+	guest  netip.AddrPort
 	net.Conn
 	control net.Conn
 	readMu  sync.Mutex
@@ -197,6 +203,21 @@ type packetConn struct {
 }
 
 func (p *Client) DialPacket(ctx context.Context) (net.PacketConn, error) {
+	return p.dialPacket(ctx, netip.AddrPort{}, nil)
+}
+
+func (p *Client) DialGuestPacket(ctx context.Context, peer netip.AddrPort) (net.PacketConn, error) {
+	if !p.FakeIPs.Contains(peer.Addr()) {
+		return p.DialPacket(ctx)
+	}
+	target, err := p.FakeIPs.Target(peer)
+	if err != nil {
+		return nil, err
+	}
+	return p.dialPacket(ctx, peer, socks5.ParseAddrString(target))
+}
+
+func (p *Client) dialPacket(ctx context.Context, guest netip.AddrPort, domain socks5.Addr) (net.PacketConn, error) {
 	control, udp, err := p.Associate(ctx)
 	if err != nil {
 		return nil, err
@@ -206,7 +227,7 @@ func (p *Client) DialPacket(ctx context.Context) (net.PacketConn, error) {
 		udp.Close()
 		control.Close()
 	}()
-	return &packetConn{Conn: udp, control: control}, nil
+	return &packetConn{Conn: udp, control: control, guest: guest, domain: domain}, nil
 }
 func (p *packetConn) Close() error {
 	p.control.Close()
@@ -214,6 +235,12 @@ func (p *packetConn) Close() error {
 }
 func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	peer := socks5.ParseAddr(addr)
+	if p.domain != nil {
+		if addr.String() != p.guest.String() {
+			return 0, errors.New("UDP 目的地址与 FakeIP 映射不符")
+		}
+		peer = p.domain
+	}
 	if !peer.Valid() {
 		return 0, errors.New("invalid UDP destination")
 	}
@@ -229,17 +256,25 @@ func (p *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 func (p *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	p.readMu.Lock()
 	defer p.readMu.Unlock()
-	n, err := p.Read(p.frame[:])
-	if err != nil {
-		return 0, nil, err
+	for {
+		n, err := p.Read(p.frame[:])
+		if err != nil {
+			return 0, nil, err
+		}
+		addr, payload, err := socks5.DecodeUDPPacket(p.frame[:n])
+		if err != nil {
+			return 0, nil, err
+		}
+		if p.domain != nil {
+			if binary.BigEndian.Uint16(addr[len(addr)-2:]) != p.guest.Port() || (addr[0] == socks5.AtypDomainName && !strings.EqualFold(addr.String(), p.domain.String())) {
+				continue
+			}
+			return copy(b, payload), net.UDPAddrFromAddrPort(p.guest), nil
+		}
+		peer := addr.UDPAddr()
+		if peer == nil {
+			return 0, nil, errors.New("invalid UDP source")
+		}
+		return copy(b, payload), peer, nil
 	}
-	addr, payload, err := socks5.DecodeUDPPacket(p.frame[:n])
-	if err != nil {
-		return 0, nil, err
-	}
-	peer := addr.UDPAddr()
-	if peer == nil {
-		return 0, nil, errors.New("invalid UDP source")
-	}
-	return copy(b, payload), peer, nil
 }

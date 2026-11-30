@@ -10,13 +10,11 @@ import (
 	"fmt"
 	"golang.org/x/sys/windows/registry"
 	"guestgate/internal/workstation"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 //go:embed isolate.ps1
@@ -145,50 +143,6 @@ func provisionNetwork(args NetworkRequest, result *NetworkInfo) error {
 	return nil
 }
 
-func (m *manager) watchNetwork(ctx context.Context, v VM, failed chan<- error) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		if !v.isolated {
-			if err := v.verifyConfiguredAdapter(); err != nil {
-				failed <- fmt.Errorf("网络适配器复查失败：%w", err)
-				return
-			}
-			continue
-		}
-		all, err := Machines()
-		if err == nil {
-			err = errors.New("找不到正在运行的虚拟机")
-			for _, item := range all {
-				if strings.EqualFold(item.Path, v.Path) {
-					err = v.checkAdapter(item)
-					break
-				}
-			}
-		}
-		if err == nil {
-			var kind, name string
-			kind, name, err = runtimeNIC(v)
-			if err == nil && (!strings.EqualFold(kind, "custom") || !strings.EqualFold(name, v.Network)) {
-				err = errors.New("运行中的网卡已离开专用隔离网络")
-			}
-		}
-		if err == nil {
-			err = m.isolatedNetwork(&v, all, true)
-		}
-		if err != nil && ctx.Err() == nil {
-			_, disconnectErr := v.vmCommand("disconnectNamedDevice", v.Path, v.device)
-			failed <- fmt.Errorf("隔离网络复查失败: %w", errors.Join(err, disconnectErr))
-			return
-		}
-	}
-}
-
 func runtimeNIC(v VM) (string, string, error) {
 	get := func(k string) (string, error) {
 		field := v.device + "." + k
@@ -296,20 +250,4 @@ func unstageAdapter(req StageRequest) error {
 	}
 	defer key.Close()
 	return key.DeleteValue("GuestGateStaging")
-}
-func hostDestination(raw []byte) bool {
-	dest, ok := netip.AddrFromSlice(raw)
-	if !ok || !dest.Unmap().IsGlobalUnicast() {
-		return true
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return true
-	}
-	for _, n := range addrs {
-		if a, ok := n.(*net.IPNet); ok && a.IP.Equal(raw) {
-			return true
-		}
-	}
-	return false
 }

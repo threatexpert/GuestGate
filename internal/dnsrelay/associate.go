@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
+	"time"
 
 	"golang.org/x/net/proxy"
 
@@ -21,6 +23,80 @@ func exchangeTCPDNS(ctx context.Context, dialer proxy.ContextDialer, target stri
 	return queryDNSConn(ctx, c, query)
 }
 
+// OpenTCP serves DNS-over-TCP from the guest on a session-owned stream.
+// Unhandled questions still use the requested resolver through the proxy.
+func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) net.Conn {
+	guest, local := net.Pipe()
+	go func() {
+		defer local.Close()
+		stop := context.AfterFunc(ctx, func() { local.Close() })
+		defer stop()
+		var remote net.Conn
+		defer func() {
+			if remote != nil {
+				remote.Close()
+			}
+		}()
+		for {
+			local.SetReadDeadline(time.Now().Add(30 * time.Second))
+			frame, err := readDNSFrame(local)
+			if err != nil {
+				return
+			}
+			if reply, ok := r.upstream.FakeIPs.Answer(frame[2:]); ok {
+				answer := binary.BigEndian.AppendUint16(nil, uint16(len(reply)))
+				local.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if _, err = local.Write(append(answer, reply...)); err != nil {
+					return
+				}
+				continue
+			}
+			if remote == nil {
+				remote, err = r.upstream.DialContext(upstream.WithPurpose(ctx, "DNS TCP", target.String()), "tcp", target.String())
+				if err != nil {
+					return
+				}
+				// One tunnel preserves pipelining and multi-frame responses.
+				// net.Pipe serializes each complete frame with local answers.
+				go func(up net.Conn) {
+					defer local.Close()
+					for {
+						answer, err := readDNSFrame(up)
+						if err != nil {
+							return
+						}
+						local.SetReadDeadline(time.Now().Add(30 * time.Second))
+						local.SetWriteDeadline(time.Now().Add(30 * time.Second))
+						if _, err = local.Write(answer); err != nil {
+							return
+						}
+					}
+				}(remote)
+			}
+			remote.SetWriteDeadline(time.Now().Add(26 * time.Second))
+			if _, err = remote.Write(frame); err != nil {
+				return
+			}
+		}
+	}()
+	return guest
+}
+
+func readDNSFrame(r io.Reader) ([]byte, error) {
+	var size [2]byte
+	if _, err := io.ReadFull(r, size[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(size[:]))
+	if n < 12 {
+		return nil, errors.New("invalid TCP DNS message length")
+	}
+	frame := make([]byte, 2+n)
+	copy(frame, size[:])
+	_, err := io.ReadFull(r, frame[2:])
+	return frame, err
+}
+
 func queryDNSConn(ctx context.Context, c net.Conn, query []byte) ([]byte, error) {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
@@ -31,14 +107,12 @@ func queryDNSConn(ctx context.Context, c net.Conn, query []byte) ([]byte, error)
 	if _, err := c.Write(append(frame, query...)); err != nil {
 		return nil, err
 	}
-	if _, err := io.ReadFull(c, frame); err != nil {
+	response, err := readDNSFrame(c)
+	if err != nil {
 		return nil, err
 	}
-	reply := make([]byte, binary.BigEndian.Uint16(frame))
-	if _, err := io.ReadFull(c, reply); err != nil {
-		return nil, err
-	}
-	if len(reply) < 12 || reply[2]&0x80 == 0 || binary.BigEndian.Uint16(reply) != binary.BigEndian.Uint16(query) {
+	reply := response[2:]
+	if reply[2]&0x80 == 0 || binary.BigEndian.Uint16(reply) != binary.BigEndian.Uint16(query) {
 		return nil, errors.New("invalid TCP DNS response")
 	}
 	return reply, nil

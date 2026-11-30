@@ -51,13 +51,18 @@ func (h *dnsHandler) DialTCP(ctx context.Context, id stack.TransportEndpointID) 
 	if !ok {
 		return nil, errors.New("无效的目的地址")
 	}
-	if err := checkRemote(dst); err != nil {
-		return nil, err
-	}
 	src, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
 	ctx, cancel := context.WithTimeout(ctx, 26*time.Second)
 	defer cancel()
-	return h.client.DialGuestTCP(ctx, netip.AddrPortFrom(dst, id.LocalPort).String(), netip.AddrPortFrom(src, id.RemotePort).String())
+	peer := netip.AddrPortFrom(dst, id.LocalPort)
+	if id.LocalPort == 53 && h.client.FakeIPs != nil && !h.client.FakeIPs.Contains(dst) {
+		return h.relay.OpenTCP(h.ctx, peer), nil
+	}
+	target, err := h.client.FakeIPs.Target(peer)
+	if err != nil {
+		return nil, err
+	}
+	return h.client.DialGuestTCP(ctx, target, netip.AddrPortFrom(src, id.RemotePort).String())
 }
 func (h *dnsHandler) HandleTCPConnected(guest adapter.TCPConn, remote net.Conn) {
 	if tracked, ok := remote.(*upstream.GuestTCP); ok {
@@ -197,6 +202,7 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 			break
 		}
 		var next *forwarding
+		client.FakeIPs = l.f.client.FakeIPs
 		next, err = newForwarding(ctx, client, l.f.send)
 		if err != nil {
 			break

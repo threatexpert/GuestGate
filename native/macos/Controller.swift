@@ -4,7 +4,7 @@ import Darwin
 
 // Private stdio protocol. The parent owns stdin for the lifetime of a session.
 @main enum Controller {
-    struct Configuration: Decodable { let VM, Proxy, DNS: String; let Shared: Bool? }
+    struct Configuration: Decodable { let VM, Proxy, DNS: String; let Shared, FakeIP: Bool? }
     static func emit(_ value: Any) throws {
         var data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
         data.append(10)
@@ -53,7 +53,7 @@ import Darwin
             case "session":
                 guard let line = readLine() else { return }
                 let cfg = try JSONDecoder().decode(Configuration.self, from:Data(line.utf8))
-                let session = FusionSession(vm:cfg.VM,proxy:cfg.Proxy,dns:cfg.DNS,shared:cfg.Shared ?? false) { stage, detail, network in
+                let session = FusionSession(vm:cfg.VM,proxy:cfg.Proxy,dns:cfg.DNS,shared:cfg.Shared ?? false,fakeIP:cfg.FakeIP ?? false) { stage, detail, network in
                     try? emit(["Stage":stage,"Detail":detail,"Network":network])
                 }
                 DispatchQueue.global().async {

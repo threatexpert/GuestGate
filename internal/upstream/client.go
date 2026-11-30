@@ -17,11 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"guestgate/internal/fakeip"
+
 	"github.com/threatexpert/gonc/v2/secure"
 	"golang.org/x/net/proxy"
 )
 
 type Client struct {
+	FakeIPs        *fakeip.Table
 	Scheme, Server string
 	auth           *proxy.Auth
 	transport      controlDialer
@@ -77,7 +80,7 @@ func Parse(raw string) (*Client, error) {
 
 // Rebuild the SOCKS dialer around a fresh socket registry without rereading a PSK file.
 func (c *Client) FreshTransport() (*Client, error) {
-	next := &Client{Server: c.Server, Scheme: c.Scheme, auth: c.auth, transport: controlDialer{tls: c.transport.tls}}
+	next := &Client{FakeIPs: c.FakeIPs, Server: c.Server, Scheme: c.Scheme, auth: c.auth, transport: controlDialer{tls: c.transport.tls}}
 	if c.Scheme != "http" {
 		d, err := proxy.SOCKS5("tcp", next.Server, next.auth, &next.transport)
 		if err != nil {

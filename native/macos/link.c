@@ -19,7 +19,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 // This is the only privileged component. Its control stream transports raw
@@ -49,7 +48,7 @@ static void cleanup(void) {
     if (right_index && if_nametoindex(right) == right_index) ifconfig(right, "destroy", NULL);
 }
 static int fail(const char *msg) { dprintf(1,"ERROR %s\n",msg); return 1; }
-// Match the bridge by its actual member on every check. BSD bridge numbers
+// Identify the bridge by its actual member during setup. BSD bridge numbers
 // are recycled when a VM sleeps or another virtual network starts.
 static bool private_topology(void) {
     int pipefd[2]; if(pipe(pipefd))return false;
@@ -189,13 +188,10 @@ int main(int argc, char **argv) {
     if (bpf<0) return fail("报文接口不可读");
     dprintf(1,"LINK %s %s\n",left,mac);
     struct pollfd fds[]={{0,POLLIN,0},{bpf,POLLIN,0}};
-    time_t last=0;
     while (!stopping) {
         int n=poll(fds,2,500);
         if (n<0 && errno==EINTR) continue;
         if (n<0 || ((fds[0].revents|fds[1].revents)&(POLLHUP|POLLERR|POLLNVAL))) break;
-        time_t now=time(NULL);
-        if (now!=last) { if(!unnumbered(mac)||!private_topology()) break; last=now; }
         if (fds[0].revents&POLLIN) {
             uint16_t count;unsigned char frame[1518];
             if (full(0,false,&count,2)) break;

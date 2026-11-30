@@ -232,6 +232,7 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 	}
 	cfg := gateway.Config{VM: vm, Proxy: proxy, DNS: ip.String(), RESTPassword: restPassword, AllowHostAccess: allowHostAccess}
 	if pref != nil {
+		cfg.FakeIP = pref.FakeIP
 		cfg.RecordTraffic = pref.RecordTraffic
 		cfg.RecordingRoot = pref.RecordingRoot
 	}
