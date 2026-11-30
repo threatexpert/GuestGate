@@ -215,6 +215,7 @@ details[open]>.config-head::after{transform:rotate(225deg);margin-top:6px}#save-
 
 #exit-local-risk{margin-top:14px;padding-top:12px;border-top:1px solid #d7e2df}
 #exit-local-title{font-size:14px}
+#exit-port-help{cursor:help;font-weight:normal;text-decoration:underline}
 #exit-local-risk dl{margin:6px 0 0}
 #exit-local-risk dl>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:5px 0;font-size:13px}
 #exit-local-risk dt{overflow-wrap:anywhere}
