@@ -85,23 +85,9 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 		return nil
 	}
 	target := netip.AddrPortFrom(dst.Unmap(), 53)
-	msg := make([]byte, 65535)
-	for {
-		guest.SetReadDeadline(time.Now().Add(30 * time.Second))
-		n, from, err := guest.ReadFrom(msg)
-		if err != nil {
-			return err
-		}
-		queryCtx, cancel := context.WithTimeout(ctx, 26*time.Second)
-		reply, err := f.dns.Exchange(queryCtx, target, msg[:n])
-		cancel()
-		if err != nil {
-			continue
-		}
-		if _, err = guest.WriteTo(reply, from); err != nil {
-			return err
-		}
-	}
+	return dnsrelay.ServeGuest(ctx, guest, func(queryCtx context.Context, msg []byte) ([]byte, error) {
+		return f.dns.Exchange(queryCtx, target, msg)
+	})
 }
 
 func newForwarding(parent context.Context, c *upstream.Client, send func([]byte) error) (*forwarding, error) {
@@ -111,7 +97,7 @@ func newForwarding(parent context.Context, c *upstream.Client, send func([]byte)
 		dns: dnsrelay.New(ctx, c), dnsSlots: make(chan struct{}, 64),
 		link: channel.New(256, 1500, ""), send: send,
 	}
-	session, err := flowrelay.Start(ctx, flowrelay.Config{
+	session, err := dnsrelay.StartGuestSession(ctx, flowrelay.Config{
 		Link: f.link, Outbound: f, RejectIPv6: true, ServeTCP: serveTCP, ServeUDP: f.serveUDP,
 	})
 	if err != nil {

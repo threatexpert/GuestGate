@@ -203,34 +203,24 @@ func (h *gatewayHandler) serveDNS(flowCtx context.Context, c adapter.UDPConn, ta
 	var tap *capture.Tap
 	var recording *capture.Recorder
 	defer func() { tap.Close("") }()
-	msg := make([]byte, 65535)
-	for {
-		c.SetReadDeadline(time.Now().Add(20 * time.Second))
-		n, from, err := c.ReadFrom(msg)
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(flowCtx, proxyTCPTimeout)
-		query := dnsQuestion(msg[:n]) + " → " + target.String()
+	_ = dnsrelay.ServeGuest(flowCtx, c, func(ctx context.Context, msg []byte) ([]byte, error) {
+		query := dnsQuestion(msg) + " → " + target.String()
 		h.activity.add("DNS", query)
 		if current := h.gateway.recording(); current != recording {
 			tap.Close("")
 			recording = current
 			tap = current.Open(target.String(), "", "", false, true)
 		}
-		tap.Data(0, msg[:n])
-		reply, err := h.dns.Exchange(ctx, target, msg[:n])
-		cancel()
+		tap.Data(0, msg)
+		reply, err := h.dns.Exchange(ctx, target, msg)
 		if err != nil {
 			h.activity.add("错误", "DNS "+query+" · "+err.Error())
 			tap.Note("DNS 转发失败：" + err.Error())
-			continue
+		} else {
+			tap.Data(1, reply)
 		}
-		tap.Data(1, reply)
-		if _, err = c.WriteTo(reply, from); err != nil {
-			return
-		}
-	}
+		return reply, err
+	})
 }
 
 type gateway struct {
@@ -428,7 +418,7 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 		gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity,
 		dialer: client, ctx: child, dns: dnsrelay.New(child, client),
 	}
-	session, err := flowrelay.Start(child, flowrelay.Config{
+	session, err := dnsrelay.StartGuestSession(child, flowrelay.Config{
 		Link: link, Outbound: h, RejectIPv6: true,
 		ServeTCP: h.serveTCP, ServeUDP: h.serveUDP,
 	})

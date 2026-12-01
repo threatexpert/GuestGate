@@ -41,6 +41,8 @@ Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Wo
 
 As long as the VM keeps this adapter configuration, GuestGate is its only route to the internet. If the proxy service stops, GuestGate exits unexpectedly, or the upstream fails, internet access through that route stops.
 
+GuestGate forwards TCP and UDP from the VM. Use a DNS query or an HTTPS request to check the internet exit. ICMP echo does not pass through the upstream proxy.
+
 ## Global settings
 
 Open **Global settings** in the sidebar, choose a category, and click **Save** to apply your changes.
@@ -83,6 +85,8 @@ For GONC, set `psk` to the upstream’s pre-shared key. For HTTP Basic authentic
 **FakeIP** is optional for each VM and defaults to off. Select **Enable FakeIP** to use it from the next session. For ordinary guest DNS requests on UDP or TCP port 53, GuestGate immediately returns a synthetic IPv4 address for A queries and an empty answer for AAAA queries. When the guest connects to a synthetic address, GuestGate passes the original domain and port to the upstream for TCP and, when supported, UDP.
 
 Each session chooses either `198.18.0.0/16` or `198.19.0.0/16` to avoid the guest subnet and configured DNS address. Mappings are private to the VM, survive upstream switches and connection resets, and are released when the session ends. Leave FakeIP off to observe real DNS answers or NXDOMAIN responses, or to reach an actual service in the reserved range. Other record types and queries requesting DNSSEC data use the configured resolver. Application-managed DoH and DoT are forwarded as ordinary proxy traffic.
+
+A guest UDP flow to destination port 53 expires after 15 seconds of inactivity. Each query received from the guest or reply sent to the guest restarts the timer. Expiry cancels any outstanding query on that flow. Other flows can continue using the upstream DNS association shared by the VM. UDP flows to other ports use a 60-second idle timeout.
 
 By default, GuestGate forwards DNS through the upstream over TCP. It switches to UDP only after the current session’s UDP probe receives a DNS response. If a UDP lookup fails, it retries over TCP through the same proxy.
 

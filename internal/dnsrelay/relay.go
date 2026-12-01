@@ -176,10 +176,11 @@ type dnsAssociation struct {
 	done         chan struct{}
 	mu           sync.Mutex
 	pending      map[uint16]pendingDNS
+	writer       chan struct{}
 }
 
 func newDNSAssociation(control, udp net.Conn) *dnsAssociation {
-	return &dnsAssociation{control: control, udp: udp, done: make(chan struct{}), pending: make(map[uint16]pendingDNS)}
+	return &dnsAssociation{control: control, udp: udp, done: make(chan struct{}), pending: make(map[uint16]pendingDNS), writer: make(chan struct{}, 1)}
 }
 
 func (a *dnsAssociation) serve(ctx context.Context) {
@@ -248,7 +249,7 @@ func (a *dnsAssociation) exchange(ctx context.Context, target netip.AddrPort, qu
 		a.mu.Unlock()
 	}()
 	binary.BigEndian.PutUint16(packet[len(packet)-len(query):], id)
-	if _, err := a.udp.Write(packet); err != nil {
+	if err := a.writePacket(ctx, packet); err != nil {
 		return nil, err
 	}
 	select {
@@ -260,4 +261,32 @@ func (a *dnsAssociation) exchange(ctx context.Context, target netip.AddrPort, qu
 	case <-a.done:
 		return nil, net.ErrClosed
 	}
+}
+
+// Each request can interrupt its own blocked UDP write without changing the
+// read side or imposing a write deadline on another guest's DNS transaction.
+func (a *dnsAssociation) writePacket(ctx context.Context, packet []byte) error {
+	select {
+	case a.writer <- struct{}{}:
+		defer func() { <-a.writer }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.done:
+		return net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		a.udp.SetWriteDeadline(time.Now())
+		close(interrupted)
+	})
+	_, err := a.udp.Write(packet)
+	if !stop() {
+		<-interrupted
+		a.udp.SetWriteDeadline(time.Time{})
+		return ctx.Err()
+	}
+	return err
 }
