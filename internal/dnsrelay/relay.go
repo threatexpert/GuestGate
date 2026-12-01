@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/transport/socks5"
+	"github.com/threatexpert/flowrelay/socks5"
 
 	"guestgate/internal/upstream"
 )

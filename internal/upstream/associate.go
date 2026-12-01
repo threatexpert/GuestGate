@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threatexpert/flowrelay/socks5"
 	"github.com/threatexpert/gonc/v2/secure"
-	"github.com/xjasonlyu/tun2socks/v2/transport/socks5"
 	"golang.org/x/net/proxy"
 )
 

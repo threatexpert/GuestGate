@@ -3,9 +3,9 @@ module guestgate
 go 1.27.1
 
 require (
+	github.com/threatexpert/flowrelay v1.0.0
 	github.com/threatexpert/gonc/v2 v2.6.15
 	github.com/wailsapp/wails/v2 v2.17.1
-	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.61.0
 	golang.org/x/sys v0.49.0
@@ -46,11 +46,6 @@ require (
 	github.com/valyala/fasttemplate v1.2.2 // indirect
 	github.com/wailsapp/go-webview2 v1.0.22 // indirect
 	github.com/xtaci/kcp-go/v5 v5.6.72 // indirect
-	go.uber.org/atomic v1.12.0 // indirect
-	go.uber.org/multierr v1.11.0 // indirect
-	go.uber.org/zap v1.28.0 // indirect
 	golang.org/x/exp v0.0.0-20261011100332-faecfb24eb49 // indirect
 	golang.org/x/time v0.16.0 // indirect
 )
-
-replace github.com/xjasonlyu/tun2socks/v2 => github.com/threatexpert/tun2socks/v2 v2.0.0-20261120121624-b0ed9683704c

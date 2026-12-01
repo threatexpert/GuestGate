@@ -8,17 +8,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
 	"guestgate/internal/dnsrelay"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
-	"gvisor.dev/gvisor/pkg/tcpip/header"
+
+	"github.com/threatexpert/flowrelay"
+	"github.com/threatexpert/flowrelay/core/adapter"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 type Command struct {
@@ -34,58 +31,97 @@ type LiveEvent struct {
 }
 
 type forwarding struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	client  *upstream.Client
-	sockets *upstream.Connections
-	handler *dnsHandler
-	link    *channel.Endpoint
-	tunnel  *tunnel.Tunnel
-	stopTX  context.CancelFunc
-	sent    chan struct{}
-	send    func([]byte) error
+	ctx      context.Context
+	cancel   context.CancelFunc
+	client   *upstream.Client
+	sockets  *upstream.Connections
+	dns      *dnsrelay.Relay
+	dnsSlots chan struct{}
+	link     *channel.Endpoint
+	session  *flowrelay.Session
+	stopTX   context.CancelFunc
+	sent     chan struct{}
+	send     func([]byte) error
 }
 
-func (h *dnsHandler) DialTCP(ctx context.Context, id stack.TransportEndpointID) (net.Conn, error) {
-	dst, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok {
-		return nil, errors.New("无效的目的地址")
+func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.Conn, error) {
+	if dst.Port() == 53 && f.client.FakeIPs != nil && !f.client.FakeIPs.Contains(dst.Addr()) {
+		return f.dns.OpenTCP(f.ctx, dst), nil
 	}
-	src, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+	target, err := f.client.FakeIPs.Target(dst)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 26*time.Second)
 	defer cancel()
-	peer := netip.AddrPortFrom(dst, id.LocalPort)
-	if id.LocalPort == 53 && h.client.FakeIPs != nil && !h.client.FakeIPs.Contains(dst) {
-		return h.relay.OpenTCP(h.ctx, peer), nil
-	}
-	target, err := h.client.FakeIPs.Target(peer)
-	if err != nil {
-		return nil, err
-	}
-	return h.client.DialGuestTCP(ctx, target, netip.AddrPortFrom(src, id.RemotePort).String())
+	return f.client.DialGuestTCP(ctx, target, src.String())
 }
-func (h *dnsHandler) HandleTCPConnected(guest adapter.TCPConn, remote net.Conn) {
+
+func (f *forwarding) DialUDP(ctx context.Context, _, dst netip.AddrPort) (net.PacketConn, error) {
+	return f.client.DialGuestPacket(ctx, dst)
+}
+
+func serveTCP(ctx context.Context, guest adapter.TCPConn, remote net.Conn) error {
 	if tracked, ok := remote.(*upstream.GuestTCP); ok {
-		if ep, ok := h.stack.FindTransportEndpoint(header.IPv4ProtocolNumber, tcp.ProtocolNumber, guest.ID(), 0).(*tcp.Endpoint); ok {
-			tracked.BindAbort(ep.Abort)
-		}
+		tracked.BindAbort(guest.Abort)
 		remote = tracked.Conn
 	}
-	h.DeferredTCPHandler.HandleTCPConnected(guest, remote)
+	return flowrelay.RelayTCP(ctx, guest, remote)
 }
+
+func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out flowrelay.Outbound) error {
+	id := guest.ID()
+	dst, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	if !ok {
+		return errors.New("无效的目的地址")
+	}
+	if id.LocalPort != 53 || f.client.FakeIPs.Contains(dst) {
+		return flowrelay.ForwardUDP(ctx, guest, out)
+	}
+	select {
+	case f.dnsSlots <- struct{}{}:
+		defer func() { <-f.dnsSlots }()
+	default:
+		return nil
+	}
+	target := netip.AddrPortFrom(dst.Unmap(), 53)
+	msg := make([]byte, 65535)
+	for {
+		guest.SetReadDeadline(time.Now().Add(30 * time.Second))
+		n, from, err := guest.ReadFrom(msg)
+		if err != nil {
+			return err
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, 26*time.Second)
+		reply, err := f.dns.Exchange(queryCtx, target, msg[:n])
+		cancel()
+		if err != nil {
+			continue
+		}
+		if _, err = guest.WriteTo(reply, from); err != nil {
+			return err
+		}
+	}
+}
+
 func newForwarding(parent context.Context, c *upstream.Client, send func([]byte) error) (*forwarding, error) {
 	ctx, cancel := context.WithCancel(parent)
-	f := &forwarding{ctx: ctx, cancel: cancel, client: c, sockets: c.TrackConnections(), link: channel.New(256, 1500, ""), send: send}
-	f.tunnel = tunnel.New(proxyClient{ctx, c}, statistic.DefaultManager)
-	f.tunnel.ProcessAsync()
-	h := &dnsHandler{DeferredTCPHandler: tunnel.NewDeferredTCPHandler(ctx, f.tunnel), ctx: ctx, relay: dnsrelay.New(ctx, c), slots: make(chan struct{}, 64), client: c}
-	f.handler = h
-	st, err := core.CreateStack(&core.Config{LinkEndpoint: f.link, TransportHandler: h, RejectIPv6: true, DeferredTCP: &core.DeferredTCPConfig{Context: ctx}})
+	f := &forwarding{
+		ctx: ctx, cancel: cancel, client: c, sockets: c.TrackConnections(),
+		dns: dnsrelay.New(ctx, c), dnsSlots: make(chan struct{}, 64),
+		link: channel.New(256, 1500, ""), send: send,
+	}
+	session, err := flowrelay.Start(ctx, flowrelay.Config{
+		Link: f.link, Outbound: f, RejectIPv6: true, ServeTCP: serveTCP, ServeUDP: f.serveUDP,
+	})
 	if err != nil {
-		f.close()
+		cancel()
+		f.link.Close()
+		f.sockets.Close()
+		<-f.dns.Done()
 		return nil, err
 	}
-	h.stack = st
+	f.session = session
 	return f, nil
 }
 func (f *forwarding) write(p *stack.PacketBuffer) error {
@@ -127,33 +163,17 @@ func (f *forwarding) flush() error {
 	}
 	return nil
 }
-func (f *forwarding) resetGuests() error {
+func (f *forwarding) close(reset bool) error {
 	f.stopTransmit()
-	if err := f.flush(); err != nil {
-		return err
+	var flush func() error
+	if reset {
+		flush = f.flush
 	}
-	for _, ep := range f.handler.stack.RegisteredEndpoints() {
-		if t, ok := ep.(*tcp.Endpoint); ok {
-			t.Abort()
-			if err := f.flush(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-func (f *forwarding) close() {
+	err := f.session.CloseWithReset(flush)
 	f.cancel()
-	f.stopTransmit()
 	f.sockets.Close()
-	f.handler.Close()
-	if st := f.handler.stack; st != nil {
-		st.Close()
-		st.Wait()
-	}
-	f.tunnel.Close()
-	f.link.Close()
-	<-f.handler.relay.Done()
+	<-f.dns.Done()
+	return err
 }
 
 type liveRoute struct {
@@ -178,7 +198,7 @@ func (l *liveRoute) startProbe(dns netip.Addr) {
 	l.probe = ch
 	l.stats.Probing = true
 	l.publish()
-	go func(f *forwarding) { ch <- f.handler.relay.Check(f.ctx, dns) }(l.f)
+	go func(f *forwarding) { ch <- f.dns.Check(f.ctx, dns) }(l.f)
 }
 func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onError func()) error {
 	response := LiveEvent{ID: c.ID}
@@ -207,11 +227,10 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 		if err != nil {
 			break
 		}
-		if err = l.f.resetGuests(); err != nil {
-			next.close()
+		if err = l.f.close(true); err != nil {
+			next.close(false)
 			return err
 		}
-		l.f.close()
 		l.f = next
 		l.probe = nil
 		l.stats.Probing = false

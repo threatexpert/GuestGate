@@ -12,18 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"github.com/xjasonlyu/tun2socks/v2/metadata"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel"
-	"guestgate/internal/telemetry"
-
-	"guestgate/internal/dnsrelay"
 	"guestgate/internal/fakeip"
 	"guestgate/internal/settings"
+	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
+
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
-
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
@@ -45,76 +40,6 @@ func (w *frameWire) send(frame []byte) error {
 	defer w.mu.Unlock()
 	_, err := io.Copy(w.ReadWriteCloser, bytes.NewReader(msg))
 	return err
-}
-
-type proxyClient struct {
-	ctx    context.Context
-	client *upstream.Client
-}
-
-func (p proxyClient) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 26*time.Second)
-	defer cancel()
-	target, err := p.client.FakeIPs.Target(netip.AddrPortFrom(m.DstIP, m.DstPort))
-	if err != nil {
-		return nil, err
-	}
-	return p.client.DialContext(ctx, "tcp", target)
-}
-func (p proxyClient) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
-	return p.client.DialGuestPacket(p.ctx, netip.AddrPortFrom(m.DstIP, m.DstPort))
-}
-
-type dnsHandler struct {
-	stack  *stack.Stack
-	client *upstream.Client
-	*tunnel.DeferredTCPHandler
-	ctx   context.Context
-	relay *dnsrelay.Relay
-	slots chan struct{}
-}
-
-func (h *dnsHandler) HandleUDP(c adapter.UDPConn) {
-	id := c.ID()
-	dst, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok {
-		c.Close()
-		return
-	}
-	if id.LocalPort != 53 || h.client.FakeIPs.Contains(dst) {
-		h.DeferredTCPHandler.HandleUDP(c)
-		return
-	}
-	select {
-	case h.slots <- struct{}{}:
-	default:
-		c.Close()
-		return
-	}
-	go func() {
-		defer func() { <-h.slots }()
-		defer c.Close()
-		stop := context.AfterFunc(h.ctx, func() { c.Close() })
-		defer stop()
-		target := netip.AddrPortFrom(dst.Unmap(), 53)
-		msg := make([]byte, 65535)
-		for {
-			c.SetReadDeadline(time.Now().Add(30 * time.Second))
-			n, from, err := c.ReadFrom(msg)
-			if err != nil {
-				return
-			}
-			ctx, cancel := context.WithTimeout(h.ctx, 26*time.Second)
-			reply, err := h.relay.Exchange(ctx, target, msg[:n])
-			cancel()
-			if err != nil {
-				continue
-			}
-			if _, err = c.WriteTo(reply, from); err != nil {
-				return
-			}
-		}
-	}()
 }
 
 func localNetworks() ([]netip.Prefix, error) {
@@ -229,7 +154,11 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	if err != nil {
 		return err
 	}
-	defer func() { live.f.close() }()
+	defer func() {
+		// Interrupt a blocked Ethernet write before waiting for the transmitter.
+		cancel()
+		live.f.close(false)
+	}()
 	live.f.transmit(cancel)
 	// Keep control requests responsive even when a guest has no traffic.
 	frames := make(chan []byte, 32)

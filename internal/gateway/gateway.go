@@ -10,22 +10,17 @@ import (
 	"net"
 	"net/netip"
 	"net/rpc"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"github.com/xjasonlyu/tun2socks/v2/metadata"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel"
-	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
+	"github.com/threatexpert/flowrelay"
+	"github.com/threatexpert/flowrelay/core/adapter"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 
 	"guestgate/internal/capture"
 	"guestgate/internal/dnsrelay"
@@ -36,7 +31,7 @@ import (
 const proxyTCPTimeout = 26 * time.Second
 
 type gatewayHandler struct {
-	stack       *stack.Stack
+	session     *flowrelay.Session
 	gateway     *gateway
 	crlSlots    chan struct{}
 	serveCRL    func(net.Conn)
@@ -46,7 +41,6 @@ type gatewayHandler struct {
 	intercepted int
 	drainingCA  *capture.Recorder
 	activity    *activityBatch
-	*tunnel.DeferredTCPHandler
 
 	localTCPError atomic.Pointer[string]
 	dialer        *upstream.Client
@@ -57,9 +51,8 @@ type gatewayHandler struct {
 // Identifies a virtual HTTP connection so its bytes bypass TLS capture.
 type crlConnection struct{ net.Conn }
 
-func (h *gatewayHandler) isGateway(raw []byte) bool {
-	ip, ok := netip.AddrFromSlice(raw)
-	return ok && h.gateway != nil && h.gateway.ip == ip.Unmap()
+func (h *gatewayHandler) isGateway(ip netip.Addr) bool {
+	return h.gateway != nil && h.gateway.ip == ip
 }
 
 func (h *gatewayHandler) dialCRL(serve func(net.Conn)) (net.Conn, error) {
@@ -83,16 +76,14 @@ func (h *gatewayHandler) dialCRL(serve func(net.Conn)) (net.Conn, error) {
 	return crlConnection{client}, nil
 }
 
-func (h *gatewayHandler) DialTCP(ctx context.Context, id stack.TransportEndpointID) (net.Conn, error) {
+func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) (net.Conn, error) {
 	// The deferred forwarder creates the guest endpoint only after this returns.
 	// Both SOCKS5 and HTTP dialers wait for the upstream CONNECT reply.
-	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok {
+	if !peer.IsValid() {
 		return nil, errors.New("无效的目的地址")
 	}
-	peer := netip.AddrPortFrom(ip.Unmap(), id.LocalPort)
-	if h.isGateway(id.LocalAddress.AsSlice()) {
-		if id.LocalPort == 80 {
+	if h.isGateway(peer.Addr()) {
+		if peer.Port() == 80 {
 			if r := h.crlRecorder(); r != nil {
 				return h.dialCRL(func(c net.Conn) {
 					if r.ServeCRL(c) {
@@ -106,7 +97,7 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, id stack.TransportEndpoint
 		}
 		return nil, errors.New("虚拟网关未开放此端口")
 	}
-	if id.LocalPort == 53 && h.dialer.FakeIPs != nil && !h.dialer.FakeIPs.Contains(ip) {
+	if peer.Port() == 53 && h.dialer.FakeIPs != nil && !h.dialer.FakeIPs.Contains(peer.Addr()) {
 		return h.dns.OpenTCP(h.ctx, peer), nil
 	}
 	destination, err := h.dialer.FakeIPs.Target(peer)
@@ -116,8 +107,7 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, id stack.TransportEndpoint
 	dialCtx, cancel := context.WithTimeout(ctx, proxyTCPTimeout)
 	defer cancel()
 	h.activity.add("TCP", destination+" · 请求连接")
-	source := net.JoinHostPort(id.RemoteAddress.String(), strconv.Itoa(int(id.RemotePort)))
-	conn, err := h.dialer.DialGuestTCP(dialCtx, destination, source)
+	conn, err := h.dialer.DialGuestTCP(dialCtx, destination, src.String())
 	if err != nil {
 		detail := destination + " · " + err.Error()
 		h.activity.add("错误", "TCP "+detail)
@@ -159,17 +149,14 @@ func (h *gatewayHandler) crlRecorder() *capture.Recorder {
 	return h.drainingCA
 }
 
-func (h *gatewayHandler) HandleTCPConnected(guest adapter.TCPConn, remote net.Conn) {
+func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, remote net.Conn) error {
 	if tracked, ok := remote.(*upstream.GuestTCP); ok {
-		// Resolve the endpoint at handoff; later tuple reuse must never reset a different flow.
-		if ep, ok := h.stack.FindTransportEndpoint(header.IPv4ProtocolNumber, tcp.ProtocolNumber, guest.ID(), 0).(*tcp.Endpoint); ok {
-			tracked.BindAbort(ep.Abort)
-		}
+		// Bind this connection's endpoint so a later reuse of its tuple remains independent.
+		tracked.BindAbort(guest.Abort)
 		remote = tracked.Conn
 	}
 	if _, local := remote.(crlConnection); local {
-		h.DeferredTCPHandler.HandleTCPConnected(guest, remote)
-		return
+		return flowrelay.RelayTCP(ctx, guest, remote)
 	}
 	h.flowMu.Lock()
 	recorder := h.gateway.recording()
@@ -179,57 +166,40 @@ func (h *gatewayHandler) HandleTCPConnected(guest adapter.TCPConn, remote net.Co
 	}
 	h.flowMu.Unlock()
 	if recorder == nil {
-		h.DeferredTCPHandler.HandleTCPConnected(guest, remote)
-		return
+		return flowrelay.RelayTCP(ctx, guest, remote)
 	}
-	release := func() {
+	defer func() {
 		h.flowMu.Lock()
 		h.intercepted--
 		if h.intercepted == 0 {
 			h.drainingCA = nil
 		}
 		h.flowMu.Unlock()
-	}
+	}()
 	id := guest.ID()
 	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
 	dst, _ := h.dialer.FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
-	if !h.launch(func() {
-		defer release()
-		if err := recorder.Relay(h.ctx, guest, remote, dst, "http://"+h.gateway.ip.String()+recorder.CRLPath()); err != nil && h.ctx.Err() == nil {
-			h.activity.add("录制", dst+" · "+err.Error())
-		}
-	}) {
-		release()
-		guest.Close()
-		remote.Close()
+	err := recorder.Relay(ctx, guest, remote, dst, "http://"+h.gateway.ip.String()+recorder.CRLPath())
+	if err != nil && ctx.Err() == nil {
+		h.activity.add("录制", dst+" · "+err.Error())
 	}
+	return err
 }
 
-func (h *gatewayHandler) HandleUDP(c adapter.UDPConn) {
+func (h *gatewayHandler) serveUDP(ctx context.Context, c adapter.UDPConn, out flowrelay.Outbound) error {
 	id := c.ID()
-	if h.isGateway(id.LocalAddress.AsSlice()) {
-		c.Close()
-		return
+	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	if !ok || h.isGateway(ip.Unmap()) {
+		return nil
 	}
-	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
 	if id.LocalPort != 53 || h.dialer.FakeIPs.Contains(ip) {
-		h.DeferredTCPHandler.HandleUDP(c)
-		return
+		return flowrelay.ForwardUDP(ctx, c, out)
 	}
-	if !h.launch(func() { h.serveDNS(c) }) {
-		c.Close()
-	}
+	h.serveDNS(ctx, c, netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
+	return nil
 }
-func (h *gatewayHandler) serveDNS(c adapter.UDPConn) {
-	defer c.Close()
-	cancelRead := context.AfterFunc(h.ctx, func() { c.Close() })
-	defer cancelRead()
-	id := c.ID()
-	dest, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok {
-		return
-	}
-	target := netip.AddrPortFrom(dest.Unmap(), id.LocalPort)
+
+func (h *gatewayHandler) serveDNS(flowCtx context.Context, c adapter.UDPConn, target netip.AddrPort) {
 	var tap *capture.Tap
 	var recording *capture.Recorder
 	defer func() { tap.Close("") }()
@@ -240,7 +210,7 @@ func (h *gatewayHandler) serveDNS(c adapter.UDPConn) {
 		if err != nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(h.ctx, proxyTCPTimeout)
+		ctx, cancel := context.WithTimeout(flowCtx, proxyTCPTimeout)
 		query := dnsQuestion(msg[:n]) + " → " + target.String()
 		h.activity.add("DNS", query)
 		if current := h.gateway.recording(); current != recording {
@@ -434,35 +404,19 @@ func (g *gateway) status(lease netip.Addr, linkErr error) string {
 	return strings.Join(append(parts, "等待虚拟机续租或发起网络连接"), " · ")
 }
 
-type activityProxy struct {
-	gateway  *gateway
-	client   *upstream.Client
-	ctx      context.Context
-	activity *activityBatch
-}
-
-func (p activityProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
-	target, err := p.client.FakeIPs.Target(netip.AddrPortFrom(m.DstIP, m.DstPort))
+func (h *gatewayHandler) DialUDP(ctx context.Context, _, peer netip.AddrPort) (net.PacketConn, error) {
+	dst, err := h.dialer.FakeIPs.Target(peer)
 	if err != nil {
 		return nil, err
 	}
-	return p.client.DialContext(ctx, "tcp", target)
-}
-
-func (p activityProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
-	peer := netip.AddrPortFrom(m.DstIP, m.DstPort)
-	dst, err := p.client.FakeIPs.Target(peer)
+	h.activity.add("UDP", dst+" · 请求转发")
+	conn, err := h.dialer.DialGuestPacket(upstream.WithPurpose(ctx, upstream.UDPControl, dst), peer)
 	if err != nil {
+		h.activity.add("错误", "UDP "+dst+" · "+err.Error())
+		h.gateway.recording().Failed(dst, true, err)
 		return nil, err
 	}
-	p.activity.add("UDP", dst+" · 请求转发")
-	conn, err := p.client.DialGuestPacket(upstream.WithPurpose(p.ctx, upstream.UDPControl, dst), peer)
-	if err != nil {
-		p.activity.add("错误", "UDP "+dst+" · "+err.Error())
-		p.gateway.recording().Failed(dst, true, err)
-		return nil, err
-	}
-	return p.gateway.recording().Open(dst, "", "", false, true).Packet(conn), nil
+	return h.gateway.recording().Open(dst, "", "", false, true).Packet(conn), nil
 }
 
 func (g *gateway) startStack(ctx context.Context, client *upstream.Client) (*gatewayHandler, func(), error) {
@@ -470,29 +424,25 @@ func (g *gateway) startStack(ctx context.Context, client *upstream.Client) (*gat
 }
 func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *channel.Endpoint) (*gatewayHandler, func(), error) {
 	child, cancel := context.WithCancel(ctx)
-	t := tunnel.New(activityProxy{g, client, child, g.activity}, statistic.DefaultManager)
-	t.ProcessAsync()
-
-	h := &gatewayHandler{gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity, DeferredTCPHandler: tunnel.NewDeferredTCPHandler(child, t), dialer: client, ctx: child}
-	h.dns = dnsrelay.New(child, client)
-	s, e := core.CreateStack(&core.Config{LinkEndpoint: link, TransportHandler: h, RejectIPv6: true, DeferredTCP: &core.DeferredTCPConfig{Context: child}})
-	if e != nil {
+	h := &gatewayHandler{
+		gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity,
+		dialer: client, ctx: child, dns: dnsrelay.New(child, client),
+	}
+	session, err := flowrelay.Start(child, flowrelay.Config{
+		Link: link, Outbound: h, RejectIPv6: true,
+		ServeTCP: h.serveTCP, ServeUDP: h.serveUDP,
+	})
+	if err != nil {
 		cancel()
 		<-h.dns.Done()
-		h.Close()
-		t.Close()
-		return nil, nil, e
+		return nil, nil, err
 	}
-	h.stack = s
+	h.session = session
 	return h, func() {
 		cancel()
+		session.Close()
 		<-h.dns.Done()
-		h.Close()
-		s.Close()
-		s.Wait()
 		h.stopFlows()
-		t.Close()
-		link.Close()
 	}, nil
 }
 

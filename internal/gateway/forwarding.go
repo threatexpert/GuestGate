@@ -5,7 +5,6 @@ import (
 
 	"guestgate/internal/upstream"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // Each forwarding generation owns its stack, DNS state and upstream sockets.
@@ -66,16 +65,8 @@ func (g *gateway) switchForwarding(old, next *forwarding) error {
 		}
 		return nil
 	}
-	if err := flush(); err != nil {
+	if err := old.handler.session.CloseWithReset(flush); err != nil {
 		return err
-	}
-	for _, endpoint := range old.handler.stack.RegisteredEndpoints() {
-		if ep, ok := endpoint.(*tcp.Endpoint); ok {
-			ep.Abort()
-			if err := flush(); err != nil {
-				return err
-			}
-		}
 	}
 	old.close()
 	g.hub.mu.Lock()

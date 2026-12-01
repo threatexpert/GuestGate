@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
-	"gvisor.dev/gvisor/pkg/tcpip"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"guestgate/internal/upstream"
 )
@@ -22,13 +21,11 @@ func TestGuestSOCKSFailureIsLoggedOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := gatewayHandler{dialer: client, activity: new(activityBatch)}
-	id := stack.TransportEndpointID{
-		LocalAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 1}), LocalPort: 443,
-		RemoteAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 11}), RemotePort: 12345,
-	}
+	src := netip.MustParseAddrPort("192.0.2.11:12345")
+	dst := netip.MustParseAddrPort("192.0.2.1:443")
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.DialTCP(t.Context(), id)
+		_, err := h.DialTCP(t.Context(), src, dst)
 		done <- err
 	}()
 	c := acceptDNSControl(t, proxy, 0)
@@ -44,7 +41,7 @@ func TestGuestSOCKSFailureIsLoggedOnly(t *testing.T) {
 	if err := proxy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.DialTCP(t.Context(), id); err == nil || h.localTCPError.Load() == nil {
+	if _, err := h.DialTCP(t.Context(), src, dst); err == nil || h.localTCPError.Load() == nil {
 		t.Fatalf("closed local proxy port did not reach status card: %v", err)
 	}
 }

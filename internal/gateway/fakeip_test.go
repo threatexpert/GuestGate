@@ -9,14 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xjasonlyu/tun2socks/v2/transport/socks5"
+	"github.com/threatexpert/flowrelay/socks5"
 	"golang.org/x/net/dns/dnsmessage"
 	"guestgate/internal/fakeip"
 	"guestgate/internal/upstream"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 // The only listening sockets are the upstream fixture. It never dials a target.
@@ -62,8 +60,8 @@ func TestFakeIPGuestForwarding(t *testing.T) {
 		t.Fatal(peer)
 	}
 	// TCP DNS gives the same mapping without opening an upstream tunnel.
-	id := stack.TransportEndpointID{LocalAddress: tcpip.AddrFrom4([4]byte{9, 9, 9, 9}), LocalPort: 53, RemoteAddress: tcpip.AddrFrom4([4]byte{192, 168, 7, 101}), RemotePort: 41011}
-	stream, err := h.DialTCP(ctx, id)
+	src := netip.MustParseAddrPort("192.168.7.101:41011")
+	stream, err := h.DialTCP(ctx, src, netip.MustParseAddrPort("9.9.9.9:53"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,11 +90,9 @@ func TestFakeIPGuestForwarding(t *testing.T) {
 	}
 	stream.Close()
 
-	id.LocalAddress = tcpip.AddrFrom4(synthetic)
-	id.LocalPort = 443
 	done := make(chan error, 1)
 	go func() {
-		conn, err := h.DialTCP(ctx, id)
+		conn, err := h.DialTCP(ctx, src, netip.AddrPortFrom(peer, 443))
 		if err == nil {
 			conn.Close()
 		}

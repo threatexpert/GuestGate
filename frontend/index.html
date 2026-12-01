@@ -2,14 +2,14 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GuestGate</title><link rel="icon" href="guestgate.ico"><link rel="stylesheet" href="style.css"></head>
 <body><header class="appbar"><div class="brand"><span class="brandmark" aria-hidden="true"></span><div class="brand-copy">
-<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.3</small></div>
+<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.4</small></div>
 <p class="subtitle">VMware 虚拟机透明代理网关 · 整机流量仅经指定代理出口，杜绝直连泄露 <a class="header-link" id="open-guide" href="#guide-dialog" aria-haspopup="dialog" aria-controls="guide-dialog">工作原理</a></p>
 </div></div></header>
 <dialog id="guide-dialog" class="app-dialog" aria-labelledby="guide-title">
 <h2 id="guide-title">架构级防漏原理（零直出保障）</h2>
 <ol class="guide-body">
   <li><strong>先切断外网：</strong> <span id="guide-network">将虚拟机网卡设为仅主机模式（Host-Only）或隔离模式，从底层剥夺其直连公网的能力。</span></li>
-  <li><strong>单点搭桥：</strong> GuestGate 通过宿主机的底层网络接口，在虚拟机网卡所连接的虚拟网络上直接读写数据包，再用 tun2socks 将对外流量透明转发至指定的上游代理。</li>
+  <li><strong>通过网关转发</strong> GuestGate 在宿主机上用 gVisor 的用户态 TCP/IP 协议栈处理虚拟机发出的数据包，再把外网流量转发给所选的上游代理。</li>
 </ol>
 <p class="guide-result"><strong>可靠性闭环：</strong> GuestGate 是虚拟机通往外部的唯一桥梁。虚拟机保持所选网卡配置时，代理停止即失去经网关的外网连接。运行中手动改接 NAT、桥接或新增网卡，可能产生直连。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>

@@ -21,14 +21,14 @@ If the proxy disconnects or GuestGate stops, the VM stays on the selected networ
 
 ## Choose a download
 
-Choose the ZIP for the **host that runs GuestGate**. Each filename includes the version. The examples below use `v1.0.3`. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors.
+Choose the ZIP for the **host that runs GuestGate**. Each filename includes the version. The examples below use `v1.0.4`. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors.
 
 | Host | Example package | Compatibility |
 | --- | --- | --- |
-| Windows x64 | `GuestGate-v1.0.3-windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `GuestGate-v1.0.3-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
-| Intel Mac | `GuestGate-v1.0.3-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
-| Apple silicon Mac | `GuestGate-v1.0.3-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
+| Windows x64 | `GuestGate-v1.0.4-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-v1.0.4-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
+| Intel Mac | `GuestGate-v1.0.4-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
+| Apple silicon Mac | `GuestGate-v1.0.4-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
 
 Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Workstation system requirements](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -37,7 +37,7 @@ Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Wo
 ## How it works
 
 1. **Isolate the adapter.** GuestGate connects the VM’s adapter to a host-only or private isolated network, removing its direct route to the internet.
-2. **Forward through the gateway.** GuestGate reads and writes packets on the VM’s virtual network through a host network interface. It uses tun2socks to forward outbound traffic to the selected upstream proxy.
+2. **Forward through the gateway.** GuestGate uses gVisor’s userspace TCP/IP stack on the host to process packets from the VM. It forwards outbound traffic through the selected upstream proxy.
 
 As long as the VM keeps this adapter configuration, GuestGate is its only route to the internet. If the proxy service stops, GuestGate exits unexpectedly, or the upstream fails, internet access through that route stops.
 
@@ -130,7 +130,7 @@ The script signs locally by default. Set `CODESIGN_IDENTITY` to use a specific s
 
 ## GitHub Actions builds and releases
 
-To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH`, such as `v1.0.3`, to trigger the build and release workflow.
+To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH`, such as `v1.0.4`, to trigger the build and release workflow.
 
 The workflow builds Windows and macOS packages for x64 and ARM64. After both platforms pass their tests and all four ZIPs pass validation, it publishes the packages together on GitHub Releases. The macOS packages use local signing.
 
