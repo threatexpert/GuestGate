@@ -146,7 +146,15 @@ func vmProcessAttrs(parent windows.Handle) *syscall.SysProcAttr {
 	return attrs
 }
 func powershell(script string) (string, error) {
-	return command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop';"+script)
+	// Windows PowerShell formats errors in the console code page. Write the
+	// diagnostic to the redirected stderr pipe in the UTF-8 expected by Go.
+	script = "$ErrorActionPreference='Stop';try {\n" + script + `
+} catch {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($_.Exception.Message + ' [' + $_.FullyQualifiedErrorId + ']'))
+    [Console]::OpenStandardError().Write($bytes, 0, $bytes.Length)
+    exit 1
+}`
+	return command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script)
 }
 
 // Reconnect only the selected NIC so an already running DHCP client can renew.

@@ -41,3 +41,11 @@ func TestIsolatedAssignmentIdentity(t *testing.T) {
 		t.Fatalf("invalid VMware network list: %s", got)
 	}
 }
+
+func TestPowerShellErrorPreservesUnicode(t *testing.T) {
+	const message = "无法创建网络配置项"
+	_, err := powershell("throw '" + message + "'")
+	if err == nil || !strings.Contains(err.Error(), message) {
+		t.Fatalf("missing PowerShell diagnostic: %v", err)
+	}
+}

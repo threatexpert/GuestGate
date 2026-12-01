@@ -98,8 +98,19 @@ function FindIsolatedSubnet {
     }
     throw 'No free isolated /24 subnet in the GuestGate 172.26-172.30 pool or 192.168.0.0/16'
 }
+function EnsureRegistryKey([string]$path) {
+    if (Test-Path -LiteralPath $path) { return }
+    if ($audit) { throw "Missing private network registry key: $path" }
+    # New-Item in the registry provider requires its parent to exist. Avoid
+    # -Force: an existing VMware key may have values and subkeys to preserve.
+    $parent = Split-Path -Parent $path
+    if (!$parent) { throw "Cannot access registry root: $path" }
+    EnsureRegistryKey $parent
+    try { New-Item -Path $path | Out-Null }
+    catch { throw "Cannot create registry key '$path': $($_.Exception.Message)" }
+}
 if (!$owned.Count) {
-    if (!(Test-Path $key)) { New-Item $key | Out-Null }
+    EnsureRegistryKey $key
     New-ItemProperty $key -Name GuestGateOwner -Value $owner -PropertyType String | Out-Null
 }
 $k = Get-Item $key
@@ -118,8 +129,8 @@ if (!$subnet) {
 if (!(AvailableSubnet $subnet)) { throw "Isolated subnet overlaps an existing network or route: $subnet" }
 if ($k.GetValue('IPSubnetMask','255.255.255.0') -ne '255.255.255.0') { throw 'Unexpected isolated subnet mask' }
 if ($audit -and (!(Test-Path "$key\DHCP") -or !(Test-Path "$key\Adapter") -or !(Test-Path $seg))) { throw "Incomplete private network configuration" }
-if (!(Test-Path "$key\DHCP")) { New-Item "$key\DHCP" | Out-Null }
-if (!(Test-Path $seg)) { New-Item $seg | Out-Null }
+EnsureRegistryKey "$key\DHCP"
+EnsureRegistryKey $seg
 $hostAddr = $subnet -replace '\.0$','.1'
 $num = [BitConverter]::ToUInt32(([Net.IPAddress]::Parse($hostAddr)).GetAddressBytes(),0)
 function RequireValue($path,$field,$value,$type) {
@@ -128,7 +139,7 @@ function RequireValue($path,$field,$value,$type) {
         if ($entry.GetValue($field) -ne $value) { throw "Unexpected $field on $name" }
     } else { if ($audit){throw "Missing $field on $name"}; New-ItemProperty $path -Name $field -Value $value -PropertyType $type | Out-Null }
 }
-if (!(Test-Path "$key\Adapter")) { New-Item "$key\Adapter" | Out-Null }
+EnsureRegistryKey "$key\Adapter"
 RequireValue "$key\Adapter" 'UseAdapter' 0 'DWord'
 RequireValue "$key\Adapter" 'AdapterInstalled' 0 'DWord'
 RequireValue $key 'IPSubnetMask' '255.255.255.0' 'String'
