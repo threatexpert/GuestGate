@@ -1,5 +1,7 @@
 <h1 align="center">GuestGate</h1>
 
+<p align="center"><strong>简体中文</strong> | <a href="./README_EN.md" lang="en">English</a></p>
+
 <p align="center">
   <strong>VMware 虚拟机透明代理网关</strong><br>
   整机流量经指定代理转发 · 每台虚拟机可单独配置 · 严格隔离模式防止直连泄露

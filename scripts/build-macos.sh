@@ -58,7 +58,9 @@ for GOARCH in $targets; do
     done
     codesign --force --sign "$identity" "$app"
     codesign --verify --deep --strict "$app"
-    sed '/^!\[.*\](\.\/UI\.png)/d' README.md > "$package/README.md"
+    for readme in README.md README_EN.md; do
+        sed '/^!\[.*\](\.\/UI\.png)/d' "$readme" > "$package/$readme"
+    done
     cp LICENSE wechat-qr.svg "$package/"
     archive="GuestGate-v$version-macos-$GOARCH.zip"
     /usr/bin/ditto -c -k "$package" "$stage/$archive"

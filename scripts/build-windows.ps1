@@ -102,9 +102,12 @@ try {
         $output = Join-Path $PackageDirectory "GuestGate-v$version-windows-$Architecture"
         New-Item -ItemType Directory -Force -Path $output | Out-Null
         Copy-Item -LiteralPath $exe,$dll,'wechat-qr.svg' -Destination $output
-        $readme = [IO.File]::ReadAllText((Join-Path $project 'README.md'))
-        $readme = [regex]::Replace($readme, '(?m)^!\[[^\]]*\]\(\./UI\.png\)\r?\n', '')
-        [IO.File]::WriteAllText((Join-Path $output 'README.md'), $readme)
+        $readmeFiles = @('README.md', 'README_EN.md')
+        foreach ($file in $readmeFiles) {
+            $readme = [IO.File]::ReadAllText((Join-Path $project $file))
+            $readme = [regex]::Replace($readme, '(?m)^!\[[^\]]*\]\(\./UI\.png\)\r?\n', '')
+            [IO.File]::WriteAllText((Join-Path $output $file), $readme)
+        }
         $trust = '../ProxyLane/third_party/tls-trust'
         $thirdParty = [ordered]@{
             'ProxyLane' = '../ProxyLane/LICENSE'
@@ -129,7 +132,7 @@ try {
         try {
             $archive = [IO.Compression.ZipFile]::Open($archivePath, [IO.Compression.ZipArchiveMode]::Create)
             try {
-                foreach ($entry in @('GuestGate.exe','GuestGateRecorder.dll','LICENSE','wechat-qr.svg','README.md')) {
+                foreach ($entry in (@('GuestGate.exe','GuestGateRecorder.dll','LICENSE','wechat-qr.svg') + $readmeFiles)) {
                     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $output $entry), $entry)
                 }
             } finally {

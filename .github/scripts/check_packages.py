@@ -21,7 +21,7 @@ def main(platform):
     actual = {p.name for p in Path("dist").glob("*.zip")}
     if actual != expected:
         sys.exit(f"Expected {sorted(expected)}, found {sorted(actual)}")
-    required = {"README.md", "LICENSE", "wechat-qr.svg"}
+    required = {"README.md", "README_EN.md", "LICENSE", "wechat-qr.svg"}
     if platform == "windows":
         required.update(("GuestGate.exe", "GuestGateRecorder.dll"))
     else:
