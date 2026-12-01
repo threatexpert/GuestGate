@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  Join the discussion on <a href="https://linux.do/">Linux.do</a>, <a href="https://v2ex.com/">V2EX</a>, or in our WeChat group <a href="./wechat-qr.svg"><img src="./wechat-qr.svg" width="57" height="57" align="absmiddle" alt="Scan to join the WeChat group"></a>.
+  Join the discussion on <a href="https://linux.do/t/topic/3274711">Linux.do</a>, <a href="https://www.v2ex.com/t/1261012">V2EX</a>, or in our WeChat group <a href="./wechat-qr.svg"><img src="./wechat-qr.svg" width="57" height="57" align="absmiddle" alt="Scan to join the WeChat group"></a>.
 </p>
 
 ---
