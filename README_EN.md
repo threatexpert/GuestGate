@@ -21,14 +21,14 @@ If the proxy disconnects or GuestGate stops, the VM stays on the selected networ
 
 ## Choose a download
 
-Choose the ZIP for the **host that runs GuestGate**. Each filename includes the version. The examples below use `v1.0.4`. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors.
+Choose the ZIP for the **host that runs GuestGate**. Each filename includes the version. The examples below use `v1.0.5`. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors.
 
 | Host | Example package | Compatibility |
 | --- | --- | --- |
-| Windows x64 | `GuestGate-v1.0.4-windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `GuestGate-v1.0.4-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
-| Intel Mac | `GuestGate-v1.0.4-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
-| Apple silicon Mac | `GuestGate-v1.0.4-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
+| Windows x64 | `GuestGate-v1.0.5-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-v1.0.5-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
+| Intel Mac | `GuestGate-v1.0.5-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
+| Apple silicon Mac | `GuestGate-v1.0.5-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
 
 Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Workstation system requirements](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -42,6 +42,31 @@ Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Wo
 As long as the VM keeps this adapter configuration, GuestGate is its only route to the internet. If the proxy service stops, GuestGate exits unexpectedly, or the upstream fails, internet access through that route stops.
 
 GuestGate forwards TCP and UDP from the VM. Use a DNS query or an HTTPS request to check the internet exit. ICMP echo does not pass through the upstream proxy.
+
+## Access guest services from the host
+
+Click **Port mappings…** in the selected VM’s configuration and add a rule, then click **Apply**. During a running session, open the same dialog from the session panel to edit or remove rules. Applying updates the affected listeners immediately. Remove all rules to disable mappings. For example, to reach Remote Desktop and a file share on the same guest:
+
+```text
+TCP 13389:3389
+TCP 1445:445
+```
+
+Once the session knows the guest IPv4 address, connect to the corresponding loopback port on the host. For example, run `mstsc /v:127.0.0.1:13389` on Windows. GuestGate connects through the selected VM’s virtual adapter. Enable the service in the guest and allow inbound connections from its virtual gateway IP.
+
+Mappings support TCP and UDP. Omitting the listen address defaults to `127.0.0.1`. To make Remote Desktop available to other devices, change the first rule to `TCP 0.0.0.0:13389:3389` and connect to port 13389 on the host’s LAN IP. To bind a specific interface, use its IPv4 address in place of 0.0.0.0. The host firewall controls incoming access. Stopping a session releases its ports. Reconnect clients after switching upstreams or disconnecting all connections.
+
+## File manager for isolated VMs
+
+Open **File manager** in a ready, isolated VM session. Windows guests default to PowerShell and Linux guests to Python 3. You can switch languages in the dialog. The dialog shows a temporary download URL (`http://gateway-ip:port`) for the selected language and a one-line example you can edit before copying. Run the example in the indicated guest shell to save the script in the current directory and launch it. The script includes the current session’s gateway IP, connection port and one-time credential. This works without opening a host OS listener or enabling inbound file sharing on the guest.
+
+You can also open the URL in the guest browser to download and inspect the script before running it. The two languages share one download per invitation. Once either download succeeds, both URLs expire. If you used the browser, run the saved file directly.
+
+The script connects automatically and shares `C:\` on Windows or `/` on Linux by default. To share only a specific folder, append `-Folder 'D:\Share'` (PowerShell) or `--folder '/home/user/share'` (Python) to the launch command. Browse folders, drop a local file to upload, or choose a guest file to save to the host. You can browse during a transfer or cancel it. Deleting a file or an empty directory requires confirmation. Both ends preserve existing files if names collide.
+
+Click **Hide** to keep the connection and any transfer active in the background. An amber dot on **File manager** means the window is waiting for the guest to connect. A green dot means the guest is connected. Click **File manager** again to return to the same folder. **Close** or stopping the proxy session disconnects the client. For the next session, copy and run its new command. Interrupted transfers start over.
+
+The scripts support Windows PowerShell 5.1, PowerShell 7, or Python 3.7+ with its standard library and run with the guest user's permissions. [File management protocol](./docs/file-protocol.md)
 
 ## Global settings
 
@@ -134,7 +159,7 @@ The script signs locally by default. Set `CODESIGN_IDENTITY` to use a specific s
 
 ## GitHub Actions builds and releases
 
-To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH`, such as `v1.0.4`, to trigger the build and release workflow.
+To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH`, such as `v1.0.5`, to trigger the build and release workflow.
 
 The workflow builds Windows and macOS packages for x64 and ARM64. After both platforms pass their tests and all four ZIPs pass validation, it publishes the packages together on GitHub Releases. The macOS packages use local signing.
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"guestgate/internal/dnsrelay"
+	"guestgate/internal/filebridge"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
 
@@ -19,11 +20,14 @@ import (
 )
 
 type Command struct {
+	File                       *filebridge.Command `json:",omitempty"`
+	PortMappings               string
 	ID, ConnectionID           uint64
 	Action, Proxy, Query, Kind string
 	Offset                     int
 }
 type LiveEvent struct {
+	File  *filebridge.Result       `json:",omitempty"`
 	ID    uint64                   `json:",omitempty"`
 	Error string                   `json:",omitempty"`
 	Page  *upstream.ConnectionPage `json:",omitempty"`
@@ -31,20 +35,29 @@ type LiveEvent struct {
 }
 
 type forwarding struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	client   *upstream.Client
-	sockets  *upstream.Connections
-	dns      *dnsrelay.Relay
-	dnsSlots chan struct{}
-	link     *channel.Endpoint
-	session  *flowrelay.Session
-	stopTX   context.CancelFunc
-	sent     chan struct{}
-	send     func([]byte) error
+	files     filebridge.Bridge
+	gatewayIP netip.Addr
+	ctx       context.Context
+	cancel    context.CancelFunc
+	client    *upstream.Client
+	sockets   *upstream.Connections
+	dns       *dnsrelay.Relay
+	dnsSlots  chan struct{}
+	link      *channel.Endpoint
+	session   *flowrelay.Session
+	stopTX    context.CancelFunc
+	sent      chan struct{}
+	send      func([]byte) error
 }
 
 func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.Conn, error) {
+	// Replies to mapped connections are consumed by their stack endpoint.
+	if dst.Addr() == f.gatewayIP {
+		if conn, matched, err := f.files.Dial(dst.Port()); matched {
+			return conn, err
+		}
+		return nil, errors.New("虚拟网关未开放此端口")
+	}
 	if dst.Port() == 53 && f.client.FakeIPs != nil && !f.client.FakeIPs.Contains(dst.Addr()) {
 		return f.dns.OpenTCP(f.ctx, dst), nil
 	}
@@ -75,6 +88,9 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 	if !ok {
 		return errors.New("无效的目的地址")
 	}
+	if dst == f.gatewayIP {
+		return nil
+	}
 	if id.LocalPort != 53 || f.client.FakeIPs.Contains(dst) {
 		return flowrelay.ForwardUDP(ctx, guest, out)
 	}
@@ -90,10 +106,10 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 	})
 }
 
-func newForwarding(parent context.Context, c *upstream.Client, send func([]byte) error) (*forwarding, error) {
+func newForwarding(parent context.Context, c *upstream.Client, gatewayIP netip.Addr, send func([]byte) error) (*forwarding, error) {
 	ctx, cancel := context.WithCancel(parent)
 	f := &forwarding{
-		ctx: ctx, cancel: cancel, client: c, sockets: c.TrackConnections(),
+		gatewayIP: gatewayIP, ctx: ctx, cancel: cancel, client: c, sockets: c.TrackConnections(),
 		dns: dnsrelay.New(ctx, c), dnsSlots: make(chan struct{}, 64),
 		link: channel.New(256, 1500, ""), send: send,
 	}
@@ -150,6 +166,7 @@ func (f *forwarding) flush() error {
 	return nil
 }
 func (f *forwarding) close(reset bool) error {
+	f.files.Close()
 	f.stopTransmit()
 	var flush func() error
 	if reset {
@@ -209,7 +226,7 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 		}
 		var next *forwarding
 		client.FakeIPs = l.f.client.FakeIPs
-		next, err = newForwarding(ctx, client, l.f.send)
+		next, err = newForwarding(ctx, client, l.f.gatewayIP, l.f.send)
 		if err != nil {
 			break
 		}

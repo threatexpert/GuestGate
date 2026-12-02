@@ -1,8 +1,16 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"guestgate/internal/filebridge"
+	"guestgate/internal/filemanager"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -13,12 +21,14 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"guestgate/internal/portmap"
 	"guestgate/internal/upstream"
 )
 
@@ -145,22 +155,8 @@ func TestSwitchDropsTCPAndUDPControlBeforeNewForwarding(t *testing.T) {
 
 // Exercise idle readers on an independent guest TCP stack through the actual
 // VMnet frame interface and SOCKS negotiation, including the final RST.
-func TestIdleGuestReadsNoticeSingleAndAllDisconnect(t *testing.T) {
-	wire := &testWire{out: make(chan []byte, 64)}
-	host := netip.MustParseAddr("192.0.2.2")
-	g := &gateway{activity: new(activityBatch), guest: net.HardwareAddr{0, 12, 41, 0, 0, 1}, mac: gatewayMAC(host), ip: host, hub: &networkHub{port: wire}}
-	proxy := dnsListener(t)
-	client, err := upstream.Parse(proxy.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	route, err := g.newForwarding(t.Context(), client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.link = route.link
-	route.transmit(g)
-	defer func() { route.close() }()
+func connectGuestWire(t *testing.T, g *gateway, wire *testWire) (*stack.Stack, func()) {
+	t.Helper()
 	guest := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
 	link := channel.New(64, 1500, "")
 	if e := guest.CreateNIC(1, link); e != nil {
@@ -204,11 +200,31 @@ func TestIdleGuestReadsNoticeSingleAndAllDisconnect(t *testing.T) {
 			}
 		}
 	})
-	defer func() { cancel(); pumps.Wait(); guest.Close(); guest.Wait(); link.Close() }()
+	return guest, func() { cancel(); pumps.Wait(); guest.Close(); guest.Wait(); link.Close() }
+}
+
+func TestIdleGuestReadsNoticeSingleAndAllDisconnect(t *testing.T) {
+	wire := &testWire{out: make(chan []byte, 64)}
+	host := netip.MustParseAddr("192.0.2.2")
+	g := &gateway{activity: new(activityBatch), guest: net.HardwareAddr{0, 12, 41, 0, 0, 1}, mac: gatewayMAC(host), ip: host, hub: &networkHub{port: wire}}
+	proxy := dnsListener(t)
+	client, err := upstream.Parse(proxy.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := g.newForwarding(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.link = route.link
+	route.transmit(g)
+	defer func() { route.close() }()
+	guest, closeWire := connectGuestWire(t, g, wire)
+	defer closeWire()
 	connect := func() (net.Conn, net.Conn) {
 		ready := make(chan net.Conn, 1)
 		go func() {
-			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			conn, err := gonet.DialContextTCP(ctx, guest, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{198, 51, 100, 42}), Port: 80}, ipv4.ProtocolNumber)
 			if err != nil {
@@ -284,4 +300,228 @@ func TestIdleGuestReadsNoticeSingleAndAllDisconnect(t *testing.T) {
 	if err := route.sockets.Disconnect(page.Items[0].ID); err == nil {
 		t.Fatal("stale connection ID accepted")
 	}
+}
+
+func TestHostTCPMappingAcrossUpstreamSwitch(t *testing.T) {
+	ip := netip.MustParseAddr("192.0.2.2")
+	peer := netip.MustParseAddr("192.0.2.11")
+	wire := &testWire{out: make(chan []byte, 64)}
+	g := &gateway{guest: net.HardwareAddr{0, 12, 41, 0, 0, 1}, ip: ip, mac: gatewayMAC(ip), hub: &networkHub{port: wire}, addresses: gatewayAddresses{subnet: netip.MustParsePrefix("192.0.2.0/24")}}
+	client, err := upstream.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := g.newForwarding(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.link = route.link
+	route.transmit(g)
+	defer func() { route.close() }()
+	guest, closeWire := connectGuestWire(t, g, wire)
+	defer closeWire()
+	service, err := gonet.ListenTCP(guest, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(peer.As4()), Port: 3389}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil || addr.Addr() != ip {
+			http.Error(w, "wrong gateway", 400)
+			return
+		}
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Write(payload)
+	})}
+	go server.Serve(service)
+	defer server.Close()
+
+	free, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := free.Addr().(*net.TCPAddr)
+	free.Close()
+	rules, err := portmap.Parse(fmt.Sprintf("TCP %d:3389", host.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if err := rules.Bind(t.Context(), route.handler.session, ip, peer); err != nil {
+			t.Fatal(err)
+		}
+		httpClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 4 * time.Second}
+		res, err := httpClient.Post("http://"+host.String()+"/", "text/plain", strings.NewReader("host to guest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 || string(data) != "host to guest" {
+			t.Fatal(res.Status, string(data), err)
+		}
+		if g.peerIPv4.Load() != binary.BigEndian.Uint32(peer.AsSlice()) {
+			t.Fatal("did not learn guest address")
+		}
+	}
+	check()
+	replacement, err := upstream.Parse("http://127.0.0.1:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := g.newForwarding(t.Context(), replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.switchForwarding(route, next); err != nil {
+		next.close()
+		t.Fatal(err)
+	}
+	route = next
+	check()
+}
+
+// Exercise the virtual service end-to-end, including a response that must
+// traverse the guest TCP stack while a directory request is outstanding.
+func TestFileManagerOverGuestLink(t *testing.T) {
+	wire := &testWire{out: make(chan []byte, 64)}
+	ip := netip.MustParseAddr("192.0.2.2")
+	g := &gateway{activity: new(activityBatch), guest: net.HardwareAddr{0, 12, 41, 0, 0, 1}, ip: ip, mac: gatewayMAC(ip), hub: &networkHub{port: wire}}
+	c, err := upstream.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := g.newForwarding(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.link = route.link
+	route.transmit(g)
+	defer route.close()
+	guest, closeWire := connectGuestWire(t, g, wire)
+	defer closeWire()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	b := &route.handler.files
+	control := func(command filebridge.Command) filebridge.Result {
+		t.Helper()
+		var res filebridge.Result
+		b.Dispatch(ctx, ip, &command, func(r filebridge.Result, err error) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			res = r
+		})
+		return res
+	}
+	info := control(filebridge.Command{Action: "open"}).State
+	addr := netip.MustParseAddrPort(info.Address)
+	conn, err := gonet.DialContextTCP(ctx, guest, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(ip.As4()), Port: addr.Port()}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	enc, reader := json.NewEncoder(conn), bufio.NewReader(conn)
+	readHeader := func(value any) error {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(line, value)
+	}
+	token := rand.Text()
+	digest := sha256.Sum256([]byte(token))
+	control(filebridge.Command{Action: "activate-export", ID: info.ID, Digest: digest[:]})
+	if err = enc.Encode(map[string]any{"op": "hello", "token": token}); err != nil {
+		t.Fatal(err)
+	}
+	var frame struct {
+		Op string
+		ID uint64
+	}
+	if err = readHeader(&frame); err != nil || frame.Op != "ready" {
+		t.Fatal(frame, err)
+	}
+	reply := make(chan error, 1)
+	b.Dispatch(ctx, ip, &filebridge.Command{Action: "request", ID: info.ID, Request: filemanager.Request{Op: "list"}}, func(r filebridge.Result, err error) {
+		if err == nil && (len(r.Response.Entries) != 1 || r.Response.Entries[0].Name != "sample.txt") {
+			err = fmt.Errorf("unexpected directory reply: %+v", r)
+		}
+		reply <- err
+	})
+	if err = readHeader(&frame); err != nil || frame.ID == 0 || frame.Op != "list" {
+		t.Fatal(frame, err)
+	}
+	if err = enc.Encode(map[string]any{"id": frame.ID, "entries": []filemanager.Entry{{Name: "sample.txt", Kind: "file"}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-reply:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A single maximum-size upload must cross the guest TCP stack intact.
+	data := make([]byte, filemanager.ChunkSize)
+	if _, err = rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	b.Dispatch(ctx, ip, &filebridge.Command{Action: "request", ID: info.ID, Request: filemanager.Request{Op: "write", Transfer: "test", Data: data}}, func(_ filebridge.Result, err error) { reply <- err })
+	var chunk struct {
+		ID           uint64
+		Op, Encoding string
+		Size         int
+	}
+	if err = readHeader(&chunk); err != nil || chunk.Op != "write" || chunk.Encoding != "raw" || chunk.Size != len(data) {
+		t.Fatal(chunk, err)
+	}
+	received := make([]byte, chunk.Size)
+	if _, err = io.ReadFull(reader, received); err != nil || !bytes.Equal(data, received) {
+		t.Fatal("incomplete virtual TCP upload", err)
+	}
+	if err = enc.Encode(map[string]any{"id": chunk.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-reply:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Read the same bytes back from the guest. The body is contiguous with
+	// the response header even across multiple guest TCP segments.
+	b.Dispatch(ctx, ip, &filebridge.Command{Action: "request", ID: info.ID, Request: filemanager.Request{Op: "read", Transfer: "test", Size: int64(len(data))}}, func(r filebridge.Result, err error) {
+		if err == nil && !bytes.Equal(r.Response.Data, data) {
+			err = fmt.Errorf("incomplete virtual TCP download")
+		}
+		reply <- err
+	})
+	if err = readHeader(&frame); err != nil || frame.Op != "read" {
+		t.Fatal(frame, err)
+	}
+	if err = enc.Encode(map[string]any{"id": frame.ID, "encoding": "raw", "size": len(received), "eof": true}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Write(received); err != nil || n != len(received) {
+		t.Fatal("write virtual TCP download", n, err)
+	}
+	select {
+	case err := <-reply:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	control(filebridge.Command{Action: "close", ID: info.ID})
 }

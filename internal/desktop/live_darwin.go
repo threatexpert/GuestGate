@@ -2,41 +2,40 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"guestgate/internal/filebridge"
 	"guestgate/internal/fusion"
 	"guestgate/internal/upstream"
 )
 
 func (a *App) fusionCommand(vm, id string, c fusion.Command) (fusion.LiveEvent, error) {
+	return a.fusionCommandContext(context.Background(), vm, id, c)
+}
+func (a *App) fusionCommandContext(ctx context.Context, vm, id string, c fusion.Command) (fusion.LiveEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return fusion.LiveEvent{}, err
+	}
+
 	a.mu.Lock()
 	s := a.sessions[vm]
-	a.mu.Unlock()
-	if s == nil {
-		return fusion.LiveEvent{}, errors.New("虚拟机会话已结束")
-	}
-	s.control.Lock()
-	defer s.control.Unlock()
-	a.mu.Lock()
-	if a.closing || a.sessions[vm] != s || s.state.Phase != "ready" || s.state.SessionID != id || s.input == nil {
+	if a.closing || s == nil || s.state.Phase != "ready" || s.state.SessionID != id || s.input == nil {
 		a.mu.Unlock()
 		return fusion.LiveEvent{}, errors.New("虚拟机会话已变更或尚未就绪")
 	}
 	s.sequence++
 	c.ID = s.sequence
 	ch := make(chan fusion.LiveEvent, 1)
-	s.reply = ch
+	if s.replies == nil {
+		s.replies = make(map[uint64]chan fusion.LiveEvent)
+	}
+	s.replies[c.ID] = ch
 	in := s.input
 	a.mu.Unlock()
-	defer func() { a.mu.Lock(); s.reply = nil; a.mu.Unlock() }()
-	b, err := json.Marshal(c)
+	defer func() { a.mu.Lock(); delete(s.replies, c.ID); a.mu.Unlock() }()
+	s.control.Lock()
+	err := filebridge.WriteFrame(in, "", c, c.File.UploadBody(c.Action), 48*1024)
+	s.control.Unlock()
 	if err != nil {
-		return fusion.LiveEvent{}, err
-	}
-	if len(b) > 48*1024 {
-		return fusion.LiveEvent{}, errors.New("会话指令过长")
-	}
-	if _, err = in.Write(append(b, '\n')); err != nil {
 		return fusion.LiveEvent{}, err
 	}
 	select {
@@ -45,6 +44,8 @@ func (a *App) fusionCommand(vm, id string, c fusion.Command) (fusion.LiveEvent, 
 			return res, errors.New(res.Error)
 		}
 		return res, nil
+	case <-ctx.Done():
+		return fusion.LiveEvent{}, ctx.Err()
 	case <-s.done:
 		return fusion.LiveEvent{}, errors.New("虚拟机会话已结束")
 	}
@@ -100,4 +101,17 @@ func (a *App) SwitchUpstream(vm, id, raw string, verify bool) (bool, error) {
 	}
 	_, err = a.fusionCommand(vm, id, fusion.Command{Action: "switch", Proxy: raw})
 	return err == nil, err
+}
+
+func (a *App) updatePortMappings(vm, id, raw string) error {
+	_, err := a.fusionCommand(vm, id, fusion.Command{Action: "port-mappings", PortMappings: raw})
+	return err
+}
+
+func (a *App) fileCommand(ctx context.Context, vm, id string, c filebridge.Command) (*filebridge.Result, error) {
+	r, err := a.fusionCommandContext(ctx, vm, id, fusion.Command{Action: "file-manager", File: &c})
+	if err == nil && r.File == nil {
+		return nil, errors.New("无效的文件管理应答")
+	}
+	return r.File, err
 }

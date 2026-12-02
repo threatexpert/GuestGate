@@ -19,14 +19,14 @@ GuestGate 为 VMware Workstation（Windows）和 VMware Fusion（macOS）虚拟�
 
 ## 选择下载包
 
-按运行 GuestGate 的**宿主机**选择 ZIP。每个发布包的文件名都包含版本号，下表以 `v1.0.4` 为例。`amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
+按运行 GuestGate 的**宿主机**选择 ZIP。每个发布包的文件名都包含版本号，下表以 `v1.0.5` 为例。`amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
 
 | 宿主机 | 发布包文件名示例 | 适用情况 |
 | --- | --- | --- |
-| Windows x64 | `GuestGate-v1.0.4-windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `GuestGate-v1.0.4-windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
-| Intel Mac | `GuestGate-v1.0.4-macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
-| Apple 芯片 Mac | `GuestGate-v1.0.4-macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
+| Windows x64 | `GuestGate-v1.0.5-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-v1.0.5-windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
+| Intel Mac | `GuestGate-v1.0.5-macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
+| Apple 芯片 Mac | `GuestGate-v1.0.5-macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
 
 Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMware Workstation 系统要求](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -42,6 +42,31 @@ Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMw
 **可靠性闭环：** GuestGate 是虚拟机通往外部的唯一桥梁。无论代理服务停止、程序意外退出还是上游节点故障，桥梁断开即刻彻底断网。
 
 GuestGate 只把 TCP 和 UDP 交给外网转发路径。验证虚拟机的公网出口可以发起 DNS 查询或访问 HTTPS 站点；公网 ping 使用的 ICMP 不经过这个代理出口。
+
+## 从宿主机访问虚拟机服务
+
+在所选虚拟机的配置中点击「端口映射…」，添加规则并点击「应用」。会话运行中也可以在会话面板打开弹窗，修改或删除单条规则。应用后对应的监听端口立即更新，删除全部规则可关闭所有映射。以下规则允许宿主机访问这台虚拟机的远程桌面和文件共享：
+
+```text
+TCP 13389:3389
+TCP 1445:445
+```
+
+会话取得虚拟机 IPv4 地址后，宿主机上的程序即可连接对应的回环端口，例如运行 `mstsc /v:127.0.0.1:13389`。GuestGate 经这台虚拟机的虚拟网卡访问目标服务，虚拟机看到的来源是虚拟网关 IP。请在虚拟机内启用对应服务，并允许来自网关 IP 的入站连接。
+
+映射支持 TCP 和 UDP。省略监听地址时默认监听 `127.0.0.1`。要让其他设备访问远程桌面，可将第一行改为 `TCP 0.0.0.0:13389:3389`，然后连接宿主机的局域网 IP 和 13389 端口。也可以将 0.0.0.0 换成指定网卡的 IPv4 地址。外部访问受宿主机防火墙规则限制。停止会话会释放端口，切换上游或断开全部连接后，客户端需要重连。
+
+## 隔离虚拟机文件管理
+
+代理会话就绪后，在专用隔离网络的会话面板打开 **文件管理**。Windows 默认选择 PowerShell，Linux 默认选择 Python 3，也可以在弹窗中切换。弹窗显示所选语言的临时下载地址（`http://网关IP:端口`）和可编辑的单行示例。复制示例并粘贴到 Guest 中提示的终端，执行后会将脚本保存到当前目录并运行。脚本已包含当前会话的网关 IP、连接端口和一次性连接凭据。宿主机无需监听系统端口，Guest 无需启用入站文件共享。
+
+也可以在 Guest 浏览器中打开下载地址，查看下载的脚本后手动运行。两种语言共用一次下载机会，任一脚本下载成功后，两个地址会同时失效。如果已用浏览器下载，请直接运行保存的文件。
+
+脚本启动后会自动连接。Windows 默认共享 `C:\`，Linux 默认共享 `/`。要只共享指定目录，可在启动命令后加上 `-Folder 'D:\Share'`（PowerShell）或 `--folder '/home/user/share'`（Python）。连接成功后，可按目录浏览，拖入单个本机文件上传，或将选中的 Guest 文件另存到本机。传输期间可以浏览其他目录或取消传输；删除文件或空目录前会提示确认。两端都拒绝覆盖已有的同名文件。
+
+点 **收起** 可隐藏窗口，连接和传输会继续。**文件管理** 按钮上的黄点表示等待 Guest 连接，绿点表示已连接。再点该按钮可回到原目录。点 **关闭** 或停止代理会话会结束连接。下次使用时，请复制并执行新会话的命令。未完成的传输需重新开始。
+
+支持 Windows PowerShell 5.1、PowerShell 7，以及带标准库的 Python 3.7 及以上版本。客户端以运行它的 Guest 用户权限工作。[文件管理协议](./docs/file-protocol.md)
 
 ## 全局设置
 
@@ -119,7 +144,7 @@ sh scripts/build-macos.sh dist arm64      # 仅 Apple 芯片；Intel 使用 amd6
 
 ## GitHub 自动构建与发布
 
-只有向 GitHub 推送新的 `v主版本.次版本.修订号` 标签（例如 `v1.0.4`）才会构建并发布。打标签前，先同步界面、Windows 资源和 macOS 应用版本，并将对应提交推送到 `main`。
+只有向 GitHub 推送新的 `v主版本.次版本.修订号` 标签（例如 `v1.0.5`）才会构建并发布。打标签前，先同步界面、Windows 资源和 macOS 应用版本，并将对应提交推送到 `main`。
 
 工作流构建 Windows 和 macOS 的 x64、ARM64 包。两个平台的测试通过且四个 ZIP 校验成功后，工作流将它们一起发布到 GitHub Releases。macOS 包使用本地签名。
 

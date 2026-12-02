@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GuestGate</title><link rel="icon" href="guestgate.ico"><link rel="stylesheet" href="style.css"></head>
+<title>GuestGate</title><link rel="icon" href="guestgate.ico"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="files.css"></head>
 <body><header class="appbar"><div class="brand"><span class="brandmark" aria-hidden="true"></span><div class="brand-copy">
-<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.4</small></div>
+<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.5</small></div>
 <p class="subtitle">VMware 虚拟机透明代理网关 · 整机流量仅经指定代理出口，杜绝直连泄露 <a class="header-link" id="open-guide" href="#guide-dialog" aria-haspopup="dialog" aria-controls="guide-dialog">工作原理</a></p>
 </div></div></header>
 <dialog id="guide-dialog" class="app-dialog" aria-labelledby="guide-title">
@@ -67,6 +67,7 @@
 </div><div class="mode-option">
 <label class="host-policy"><input type="checkbox" name="blockHost" checked><span id="mode-label">启用严格隔离模式（不勾选则使用仅主机模式）</span></label>
 <a class="capture-link" href="#network-modes-dialog" aria-haspopup="dialog" aria-controls="network-modes-dialog">两种模式的说明</a>
+<a class="capture-link" href="#port-map-dialog" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</a>
 </div>
 <div class="mode-option">
 <label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
@@ -141,6 +142,50 @@
 <div class="log-tools"><span id="log-note" role="status"></span><button type="button" id="log-copy">复制日志</button><button type="button" id="log-clear">清空</button></div>
 <div id="log-lines" tabindex="0" aria-label="最近的活动日志"></div>
 </details></footer>
+<dialog id="port-map-dialog" class="app-dialog" aria-labelledby="port-map-title">
+<header class="dialog-heading"><div><h2 id="port-map-title">宿主机到虚拟机的端口映射</h2><p id="port-map-vm" class="path"></p></div><button type="button" id="port-map-close">关闭</button></header>
+<p id="port-map-help" class="quiet">省略监听地址时仅本机可访问。填 0.0.0.0 可监听所有 IPv4 网卡。会话运行中，点击应用即可更新监听端口。</p>
+<form id="port-map-form">
+<fieldset id="port-map-fields" aria-labelledby="port-map-title">
+<div class="port-map-scroll">
+<table id="port-map-table" aria-labelledby="port-map-title">
+<thead><tr><th scope="col">协议</th><th scope="col">监听地址</th><th scope="col">宿主机端口</th><th scope="col">虚拟机端口</th><th scope="col">操作</th></tr></thead>
+<tbody id="port-map-rows"></tbody>
+</table>
+</div>
+<button type="button" id="port-map-add">添加映射</button>
+</fieldset>
+<p id="port-map-status" class="quiet" role="status"></p>
+<div class="guide-actions"><button type="submit" class="primary" id="port-map-apply">应用</button></div>
+</form>
+</dialog>
+<template id="file-dialogs">
+<dialog id="files-dialog" class="app-dialog" aria-labelledby="files-title">
+<header class="dialog-heading"><div><h2 id="files-title">文件管理</h2><p id="files-machine" class="path"></p></div><button type="button" id="files-hide" title="收起文件管理并保留会话">收起</button><button type="button" id="files-close" title="关闭并结束文件会话">关闭</button></header>
+<section id="files-setup" hidden>
+  <div class="files-tools"><label for="files-client">客户端脚本</label><select id="files-client"><option value="powershell">PowerShell</option><option value="python">Python 3</option></select></div>
+  <div id="files-download">
+    <div class="files-tools files-address"><span>下载地址（只能下载一次）</span><code id="files-url" dir="ltr"></code><button type="button" id="files-copy-url">复制地址</button></div>
+    <label class="files-field" id="files-command-label" for="files-command">在虚拟机的终端中执行</label>
+    <div class="files-copy"><input id="files-command" dir="ltr" autocomplete="off" spellcheck="false"><button type="button" id="files-copy-command">复制命令</button></div>
+  </div>
+  <p id="files-downloaded" class="quiet" hidden>脚本下载入口已使用。再次下载请先关闭文件管理，再重新打开。</p>
+  <p class="quiet" role="status">等待虚拟机运行脚本并连接…</p>
+</section>
+<section id="files-browser" hidden>
+  <div class="files-tools"><nav id="files-crumbs" aria-label="当前目录"></nav><button type="button" id="files-refresh">刷新</button><button type="button" id="files-upload" class="primary">上传文件…</button></div>
+  <div class="files-scroll" tabindex="0" aria-label="文件列表"><table><thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">修改时间</th><th scope="col">操作</th></tr></thead><tbody id="files-rows"></tbody></table><p class="quiet" id="files-empty" hidden>此文件夹为空。</p></div>
+  <p class="quiet files-drop-hint">将本机文件拖入列表，上传到当前目录。</p>
+  <div class="files-pages"><span id="files-list-note" class="quiet" role="status"></span><button type="button" id="files-prev">上一页</button><button type="button" id="files-next">下一页</button></div>
+  <div id="files-transfer" hidden><div class="files-tools"><strong id="files-transfer-action"></strong><bdi id="files-transfer-name"></bdi><button type="button" id="files-cancel">取消传输</button></div><progress id="files-progress" max="100" aria-label="传输进度"></progress><small id="files-speed"></small></div>
+</section>
+<p id="files-status" role="status"></p>
+</dialog>
+<dialog id="files-delete-dialog" class="app-dialog" aria-labelledby="files-delete-title">
+<h2 id="files-delete-title">确认删除</h2><p>将从虚拟机中永久删除以下项目：</p><bdi id="files-delete-name"></bdi>
+<form method="dialog" class="guide-actions"><button value="cancel" autofocus>取消</button><button value="delete" class="files-danger">删除</button></form>
+</dialog>
+</template>
 <dialog id="capture-dialog" class="app-dialog" aria-labelledby="capture-title">
 <h2 id="capture-title">解密与录制设置</h2>
 <section class="capture-setting">
@@ -203,7 +248,7 @@
 </dialog>
 <dialog id="closing" aria-labelledby="close-title"><h2 id="close-title">正在退出 GuestGate</h2><p id="close-note" role="status">清理完成后会自动关闭窗口。</p><ul id="close-list"></ul><button id="close-finish" hidden>关闭窗口</button></dialog>
 <template id="vm-tile"><button type="button" class="tile" aria-controls="vm-page" aria-pressed="false"><span class="monitor" aria-hidden="true"></span><span class="tile-info"><strong></strong><small></small><span class="tile-path"></span></span></button></template>
-<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><span class="phase"></span><button class="stop" type="button">停止代理</button></div>
+<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><div class="session-actions"><button type="button" class="open-files" aria-haspopup="dialog" aria-expanded="false">文件管理…</button><button type="button" class="open-mappings" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button><button class="stop" type="button">停止代理</button></div></div>
 <p class="isolation-status" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span></span></p>
 <p class="summary"></p>
 <p class="guest-help" hidden>
@@ -216,8 +261,8 @@ GuestGate 会继续自动检测。</p>
 <div><span>↑ 上行速度</span><strong class="up-rate"></strong><small class="up-total"></small></div>
 <div><span>↓ 下行速度</span><strong class="down-rate"></strong><small class="down-total"></small></div>
 </div>
-<div class="upstream-head"><strong>上游代理</strong><span class="server-address"></span><button type="button" class="probe-upstream">探测上游代理</button>
-<div class="upstream-actions"><button type="button" class="switch-upstream">切换上游…</button><button type="button" class="open-connections" aria-haspopup="dialog" aria-controls="connections-dialog">查看上游连接…</button></div></div>
+<div class="upstream-head"><div class="upstream-server"><strong>上游代理</strong> <span class="server-address"></span></div>
+<div class="upstream-actions"><button type="button" class="probe-upstream">探测上游代理</button><button type="button" class="switch-upstream">切换上游…</button><button type="button" class="open-connections" aria-haspopup="dialog" aria-controls="connections-dialog">查看上游连接…</button></div></div>
 <p class="live-note quiet" role="status"></p>
 <dl class="health-list">
 <div data-check="Service"><dt>服务状态</dt><dd><b></b><small></small></dd></div>
@@ -237,4 +282,4 @@ GuestGate 会继续自动检测。</p>
   <span class="step-state" role="img"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path/></svg></span>
   <span class="step-detail"></span>
 </li></template>
-<script src="messages-en.js"></script><script src="i18n.js"></script><script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="exit-confirmation.js"></script></body></html>
+<script src="messages-en.js"></script><script src="i18n.js"></script><script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="port-mappings.js"></script><script src="files.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="exit-confirmation.js"></script></body></html>

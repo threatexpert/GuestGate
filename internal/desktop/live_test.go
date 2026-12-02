@@ -9,11 +9,66 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"guestgate/internal/gateway"
+	"guestgate/internal/profiles"
 )
+
+type lifecyclePipe struct{ write func([]byte) (int, error) }
+
+func (p *lifecyclePipe) Write(b []byte) (int, error) { return p.write(b) }
+func (*lifecyclePipe) Close() error                  { return nil }
+
+func TestLifecycleReadsWorkerStateDuringPipeWrite(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	vm := filepath.Join(t.TempDir(), "guest.vmx")
+	if err := profiles.Save(vm, profiles.Preferences{SkipExitConfirmation: true}); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.ToLower(vm)
+	a := new(App)
+	var actions []string
+	a.pipe = &lifecyclePipe{func(b []byte) (int, error) {
+		var c gateway.WorkerCommand
+		if err := json.Unmarshal(b, &c); err != nil {
+			return 0, err
+		}
+		// The worker can report a new state before consuming more stdin.
+		if !a.mu.TryLock() {
+			return 0, errors.New("worker reply reader blocked by command writer")
+		}
+		defer a.mu.Unlock()
+		actions = append(actions, c.Action)
+		state := a.states[key]
+		switch c.Action {
+		case "start":
+			if !state.Running || state.Phase != "starting" {
+				t.Fatal("start was not registered before dispatch")
+			}
+			state.Phase, state.SessionID = "ready", "session"
+			a.states[key] = state
+		case "stop":
+			a.states[key] = state.Finished(nil, true)
+		}
+		return len(b), nil
+	}}
+	if err := a.Start(vm, "socks5://127.0.0.1:1080"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ProbeUpstream(vm); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.StopVM(vm); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(actions, []string{"start", "probe", "stop"}) || a.States()[key].Phase != "stopped" {
+		t.Fatal(actions, a.States()[key])
+	}
+}
 
 func TestSessionRecordingDirectoryAfterStop(t *testing.T) {
 	root := t.TempDir()

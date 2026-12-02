@@ -4,16 +4,23 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
+	"guestgate/internal/filebridge"
 	"guestgate/internal/gateway"
 	"guestgate/internal/upstream"
 )
 
 func (a *App) liveCommand(cmd gateway.WorkerCommand) (gateway.ControlResult, error) {
+	return a.liveCommandContext(context.Background(), cmd)
+}
+func (a *App) liveCommandContext(ctx context.Context, cmd gateway.WorkerCommand) (gateway.ControlResult, error) {
+	if err := ctx.Err(); err != nil {
+		return gateway.ControlResult{}, err
+	}
+
 	a.mu.Lock()
 	state := a.states[strings.ToLower(cmd.VM)]
 	if a.closing || a.pipe == nil || state.Phase != "ready" || state.SessionID != cmd.SessionID {
@@ -27,10 +34,11 @@ func (a *App) liveCommand(cmd gateway.WorkerCommand) (gateway.ControlResult, err
 	cmd.RequestID = a.nextRequest
 	reply := make(chan gateway.ControlResult, 1)
 	a.replies[cmd.RequestID] = reply
-	done := a.done
-	err := json.NewEncoder(a.pipe).Encode(cmd)
+	done, pipe := a.done, a.pipe
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.replies, cmd.RequestID); a.mu.Unlock() }()
+	// The worker may need a.mu to deliver earlier replies while the pipe is full.
+	err := filebridge.WriteFrame(pipe, "", cmd, cmd.File.UploadBody(cmd.Action), 48*1024)
 	if err != nil {
 		return gateway.ControlResult{}, err
 	}
@@ -40,6 +48,8 @@ func (a *App) liveCommand(cmd gateway.WorkerCommand) (gateway.ControlResult, err
 			return res, errors.New(res.Error)
 		}
 		return res, nil
+	case <-ctx.Done():
+		return gateway.ControlResult{}, ctx.Err()
 	case <-done:
 		return gateway.ControlResult{}, errors.New("网关进程已退出")
 	}
@@ -90,4 +100,17 @@ func (a *App) SwitchUpstream(vm, session, raw string, verify bool) (bool, error)
 	}
 	_, err = a.liveCommand(gateway.WorkerCommand{Action: "switch", SessionID: session, Config: gateway.Config{VM: vm, Proxy: raw}})
 	return err == nil, err
+}
+
+func (a *App) updatePortMappings(vm, id, raw string) error {
+	_, err := a.liveCommand(gateway.WorkerCommand{Action: "port-mappings", SessionID: id, Config: gateway.Config{VM: vm, PortMappings: raw}})
+	return err
+}
+
+func (a *App) fileCommand(ctx context.Context, vm, id string, c filebridge.Command) (*filebridge.Result, error) {
+	r, err := a.liveCommandContext(ctx, gateway.WorkerCommand{Action: "file-manager", SessionID: id, Config: gateway.Config{VM: vm}, File: &c})
+	if err == nil && r.File == nil {
+		return nil, errors.New("无效的文件管理应答")
+	}
+	return r.File, err
 }

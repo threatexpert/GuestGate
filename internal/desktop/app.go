@@ -17,11 +17,14 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"guestgate/internal/gateway"
+	"guestgate/internal/portmap"
 	"guestgate/internal/profiles"
 	"guestgate/internal/upstream"
 )
 
 type App struct {
+	drop         hostFileDrop
+	transfers    map[transferKey]context.CancelFunc
 	nextRequest  uint64
 	replies      map[uint64]chan gateway.ControlResult
 	windowCtx    context.Context
@@ -31,6 +34,7 @@ type App struct {
 	lookup       func(context.Context, string) (exitInfo, error)
 	activity     activityHistory
 	mu           sync.Mutex
+	lifecycle    sync.Mutex // order start, probe and stop without holding mu during pipe writes
 	pipe         io.WriteCloser
 	done         chan struct{}
 	states       map[string]gateway.VMState
@@ -100,12 +104,11 @@ func (a *App) startManager() error {
 	done := make(chan struct{})
 	a.done = done
 	go func() {
-		scan := bufio.NewScanner(out)
-		scan.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for scan.Scan() {
-			var event gateway.WorkerEvent
-			if json.Unmarshal(scan.Bytes(), &event) != nil {
-				continue
+		reader := bufio.NewReader(out)
+		for {
+			event, err := gateway.ReadWorkerEvent(reader)
+			if err != nil {
+				break
 			}
 			a.mu.Lock()
 			if event.Reply != nil {
@@ -148,6 +151,7 @@ func (a *App) startManager() error {
 			}
 			a.mu.Unlock()
 		}
+		out.Close()
 		in.Close()
 		cmd.Wait()
 		a.mu.Lock()
@@ -213,66 +217,93 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 	a.checking[key] = cancel
 	a.mu.Unlock()
 	defer func() { cancel(); a.mu.Lock(); delete(a.checking, key); a.mu.Unlock() }()
+	if pref != nil {
+		if _, err := portmap.Parse(pref.PortMappings); err != nil {
+			return err
+		}
+	}
 	if pref == nil || !pref.SkipExitConfirmation {
 		approved, err := a.checkExit(ctx, vm, proxy, client.Display(), false, a.lookup)
 		if err != nil || !approved {
 			return err
 		}
 	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.closing || ctx.Err() != nil {
+		a.mu.Unlock()
 		return fmt.Errorf("启动已取消")
 	}
 	if a.states == nil {
 		a.states = make(map[string]gateway.VMState)
 	}
 	if err = a.startManager(); err != nil {
+		a.mu.Unlock()
 		return err
 	}
+	pipe := a.pipe
+	a.states[key] = gateway.InitialState()
+	a.mu.Unlock()
 	cfg := gateway.Config{VM: vm, Proxy: proxy, DNS: ip.String(), RESTPassword: restPassword, AllowHostAccess: allowHostAccess}
 	if pref != nil {
 		cfg.FakeIP = pref.FakeIP
+		cfg.PortMappings = pref.PortMappings
 		cfg.RecordTraffic = pref.RecordTraffic
 		cfg.RecordingRoot = pref.RecordingRoot
 	}
-	if err = json.NewEncoder(a.pipe).Encode(gateway.WorkerCommand{Action: "start", Config: cfg}); err != nil {
+	if err = json.NewEncoder(pipe).Encode(gateway.WorkerCommand{Action: "start", Config: cfg}); err != nil {
+		a.mu.Lock()
+		if s := a.states[key]; a.pipe == pipe && s.Phase == "starting" && s.SessionID == "" {
+			a.states[key] = s.Finished(err, false)
+		}
+		a.mu.Unlock()
 		return err
 	}
-	a.states[key] = gateway.InitialState()
 	a.activity.record(vm, "GuestGate", "正在启用代理")
 	return nil
 }
 func (a *App) ProbeUpstream(vm string) error {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	state := a.states[strings.ToLower(vm)]
 	if a.closing || a.pipe == nil || !state.Running || state.Phase != "ready" {
+		a.mu.Unlock()
 		return fmt.Errorf("虚拟机会话尚未就绪或已停止")
 	}
+	pipe := a.pipe
+	a.mu.Unlock()
 	if state.Stats.Probing {
 		return nil
 	}
-	return json.NewEncoder(a.pipe).Encode(gateway.WorkerCommand{Action: "probe", Config: gateway.Config{VM: vm}})
+	return json.NewEncoder(pipe).Encode(gateway.WorkerCommand{Action: "probe", Config: gateway.Config{VM: vm}})
 }
 
 func (a *App) StopVM(vm string) error {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	key := strings.ToLower(vm)
 	if cancel := a.checking[key]; cancel != nil {
 		cancel()
 	}
 	if !a.states[key].Running || a.pipe == nil {
+		a.mu.Unlock()
 		return nil
 	}
-	if err := json.NewEncoder(a.pipe).Encode(gateway.WorkerCommand{Action: "stop", Config: gateway.Config{VM: vm}}); err != nil {
+	pipe := a.pipe
+	a.mu.Unlock()
+	if err := json.NewEncoder(pipe).Encode(gateway.WorkerCommand{Action: "stop", Config: gateway.Config{VM: vm}}); err != nil {
 		a.activity.record(vm, "错误", "停止代理 · "+err.Error())
 		return err
 	}
-	s := a.states[key]
-	s.Phase, s.Status = "stopping", "正在停止代理"
-	a.states[key] = s
+	a.mu.Lock()
+	if s := a.states[key]; a.pipe == pipe && s.Running {
+		s.Phase, s.Status = "stopping", "正在停止代理"
+		a.states[key] = s
+	}
+	a.mu.Unlock()
 	return nil
 }
 func (a *App) shutdown() {

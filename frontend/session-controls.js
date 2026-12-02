@@ -75,6 +75,8 @@ function bindSessionControls(card,key) {
     }
   };
   node(".switch-upstream").onclick = () => openRouteDialog(machines.get(key),states[key],true);
+  node(".open-mappings").onclick = () => openPortMappings(key);
+  node(".open-files").onclick = () => openFileManager(key);
   node(".open-connections").onclick = () => showConnectionList(key);
   record.onclick = async () => {
     const row = machines.get(key), state = states[key];
@@ -108,6 +110,8 @@ function paintSessionControls(card,state) {
     setText(card.querySelector(".live-note"),"");
   }
   const ready = state.Running && state.Phase === "ready";
+  card.querySelector(".open-mappings").hidden = !ready;
+  card.querySelector(".open-files").hidden = !ready || !state.IsolatedNetwork;
   const directory = state.RecordingDirectory || "";
   card.querySelector(".recording-tools").hidden = !ready && !directory && !state.RecordingError;
   record.hidden = !ready;

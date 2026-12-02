@@ -18,6 +18,8 @@ import (
 
 	"guestgate/internal/capture"
 	"guestgate/internal/fakeip"
+	"guestgate/internal/filebridge"
+	"guestgate/internal/portmap"
 	"guestgate/internal/upstream"
 )
 
@@ -40,6 +42,7 @@ type manager struct {
 }
 
 type WorkerCommand struct {
+	File         *filebridge.Command `json:",omitempty"`
 	ApproveCA    bool
 	Action       string
 	RequestID    uint64
@@ -50,6 +53,7 @@ type WorkerCommand struct {
 	Config
 }
 type ControlResult struct {
+	File        *filebridge.Result `json:",omitempty"`
 	Certificate capture.PublicCertificate
 	Error       string
 	Page        *upstream.ConnectionPage
@@ -64,6 +68,45 @@ type WorkerEvent struct {
 	VM        string
 	State     VMState
 	Activity  []ActivityEntry `json:",omitempty"`
+}
+
+// ReadWorkerEvent decodes the control header and its optional raw download.
+func ReadWorkerEvent(reader *bufio.Reader) (WorkerEvent, error) {
+	var event WorkerEvent
+	header, body, err := filebridge.ReadFrame(reader, 4*1024*1024)
+	if err != nil {
+		return event, err
+	}
+	if err = json.Unmarshal(header, &event); err != nil {
+		return event, err
+	}
+	if len(body) != 0 {
+		if event.RequestID == 0 || event.Reply == nil || event.Reply.Error != "" {
+			return event, errors.New("无效的文件管理应答")
+		}
+		err = event.Reply.File.SetDownloadBody(body)
+	}
+	return event, err
+}
+
+func writeWorkerEvent(out io.Writer, event WorkerEvent) error {
+	var body []byte
+	if event.Reply != nil {
+		body = event.Reply.File.DownloadBody()
+	}
+	return filebridge.WriteFrame(out, "", event, body, 4*1024*1024)
+}
+
+func readWorkerCommand(reader *bufio.Reader) (WorkerCommand, error) {
+	var cmd WorkerCommand
+	header, body, err := filebridge.ReadFrame(reader, 64*1024)
+	if err != nil {
+		return cmd, err
+	}
+	if err = json.Unmarshal(header, &cmd); err != nil {
+		return cmd, err
+	}
+	return cmd, cmd.File.SetUploadBody(cmd.Action, body)
 }
 
 func (m *manager) start(cfg Config, report func(VMState, []ActivityEntry)) {
@@ -263,6 +306,10 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
+	mappings, err := portmap.Parse(cfg.PortMappings)
+	if err != nil {
+		return err
+	}
 	var active atomic.Pointer[capture.Recorder]
 	defer func() {
 		if r := active.Swap(nil); r != nil {
@@ -295,7 +342,7 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
-	return m.gatewayRun(ctx, v, dev, client, &active, p, session)
+	return m.gatewayRun(ctx, v, dev, client, mappings, &active, p, session)
 }
 
 func ServeManager(in io.Reader, out io.Writer) error {
@@ -310,17 +357,19 @@ func serveManager(in io.Reader, out io.Writer, elevated bool, authorize func() (
 		}
 	}()
 	var output sync.Mutex
-	enc := json.NewEncoder(out)
 	done := make(chan struct{})
 	defer close(done)
 	commands := make(chan WorkerCommand)
 	readErr := make(chan error, 1)
 	go func() {
 		defer close(commands)
-		scan := bufio.NewScanner(in)
-		for scan.Scan() {
-			var cmd WorkerCommand
-			if err := json.Unmarshal(scan.Bytes(), &cmd); err != nil {
+		reader := bufio.NewReader(in)
+		for {
+			cmd, err := readWorkerCommand(reader)
+			if err != nil {
+				if err == io.EOF {
+					err = nil
+				}
 				readErr <- err
 				return
 			}
@@ -330,12 +379,11 @@ func serveManager(in io.Reader, out io.Writer, elevated bool, authorize func() (
 				return
 			}
 		}
-		readErr <- scan.Err()
 	}()
 	emit := func(vm string, s VMState, b []ActivityEntry) {
 		output.Lock()
 		defer output.Unlock()
-		_ = enc.Encode(WorkerEvent{VM: vm, State: s, Activity: b})
+		_ = writeWorkerEvent(out, WorkerEvent{VM: vm, State: s, Activity: b})
 	}
 	start := func(c Config) { m.start(c, func(s VMState, b []ActivityEntry) { emit(c.VM, s, b) }) }
 	type authResult struct {
@@ -410,14 +458,14 @@ func serveManager(in io.Reader, out io.Writer, elevated bool, authorize func() (
 				r.Error = err.Error()
 			}
 			output.Lock()
-			_ = enc.Encode(WorkerEvent{RequestID: cmd.RequestID, Reply: &r})
+			_ = writeWorkerEvent(out, WorkerEvent{RequestID: cmd.RequestID, Reply: &r})
 			output.Unlock()
-		case "connections", "disconnect-one", "disconnect", "switch", "record":
+		case "file-manager", "port-mappings", "connections", "disconnect-one", "disconnect", "switch", "record":
 			command := cmd
 			reply := func(res ControlResult) {
 				output.Lock()
 				defer output.Unlock()
-				_ = enc.Encode(WorkerEvent{VM: command.VM, RequestID: command.RequestID, Reply: &res})
+				_ = writeWorkerEvent(out, WorkerEvent{VM: command.VM, RequestID: command.RequestID, Reply: &res})
 			}
 			m.mu.Lock()
 			session, ok := m.sessions[strings.ToLower(cmd.VM)]

@@ -14,9 +14,11 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
+	"guestgate/internal/filebridge"
 	"guestgate/internal/fusion"
 )
 
@@ -91,13 +93,30 @@ func run() error {
 	}
 	ctx, done := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer done()
+	// fd 0 is a full-duplex private socket to the Swift controller. Library
+	// console output stays on stderr and cannot interleave with file bytes.
+	var output sync.Mutex
+	report := func(status string) {
+		output.Lock()
+		defer output.Unlock()
+		if _, err := fmt.Fprintln(os.Stdin, status); err != nil {
+			done()
+		}
+	}
+	emit := func(e fusion.LiveEvent) {
+		output.Lock()
+		defer output.Unlock()
+		if err := filebridge.WriteFrame(os.Stdin, "LIVE ", e, e.File.DownloadBody(), 512*1024); err != nil {
+			done()
+		}
+	}
 	commands := make(chan fusion.Command)
 	go func() {
 		defer done()
-		dec := json.NewDecoder(r)
 		for {
+			header, body, err := filebridge.ReadFrame(r, 48*1024)
 			var c fusion.Command
-			if dec.Decode(&c) != nil {
+			if err != nil || json.Unmarshal(header, &c) != nil || c.File.SetUploadBody(c.Action, body) != nil {
 				return
 			}
 			select {
@@ -111,7 +130,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	err = fusion.Run(ctx, cfg, conn, routes, func(s string) { fmt.Fprintln(os.Stderr, s) }, commands, func(e fusion.LiveEvent) { b, _ := json.Marshal(e); fmt.Fprintln(os.Stderr, "LIVE", string(b)) })
+	err = fusion.Run(ctx, cfg, conn, routes, report, commands, emit)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -120,7 +139,7 @@ func run() error {
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "ERROR", err)
+		fmt.Fprintln(os.Stdin, "ERROR", err)
 		os.Exit(1)
 	}
 }

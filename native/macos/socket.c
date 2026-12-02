@@ -22,3 +22,15 @@ int gg_accept(int listener) {
     if(fd>=0&&(getpeereid(fd,&u,&g)||u!=0||fcntl(fd,F_SETFD,FD_CLOEXEC))) {close(fd);return -1;}
     return fd;
 }
+
+// Pass one end as the engine's standard input. The opposite end must never
+// leak into a child or the controller will not receive EOF if the engine dies.
+int gg_control_pair(int pair[2]) {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return -1;
+    if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) || fcntl(pair[1], F_SETFD, FD_CLOEXEC)) {
+        close(pair[0]);
+        close(pair[1]);
+        return -1;
+    }
+    return 0;
+}

@@ -65,6 +65,7 @@ func (g *gateway) switchForwarding(old, next *forwarding) error {
 		}
 		return nil
 	}
+	old.handler.files.Close()
 	if err := old.handler.session.CloseWithReset(flush); err != nil {
 		return err
 	}

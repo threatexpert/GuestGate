@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"guestgate/internal/filebridge"
 	"guestgate/internal/fusion"
+	"guestgate/internal/portmap"
 	"guestgate/internal/profiles"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
@@ -44,13 +46,15 @@ type fusionSession struct {
 	control  sync.Mutex
 	input    io.Writer
 	sequence uint64
-	reply    chan fusion.LiveEvent
+	replies  map[uint64]chan fusion.LiveEvent
 	done     chan struct{}
 	state    FusionState
 	cancel   context.CancelFunc
 	waiting  time.Time
 }
 type App struct {
+	drop                hostFileDrop
+	transfers           map[transferKey]context.CancelFunc
 	mu                  sync.Mutex
 	closing, closeReady bool
 	windowCtx           context.Context
@@ -193,7 +197,13 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, rest string, allow bool) err
 	if err != nil {
 		return err
 	}
-	if p == nil || !p.SkipExitConfirmation {
+	if p == nil {
+		p = &profiles.Preferences{}
+	}
+	if _, err := portmap.Parse(p.PortMappings); err != nil {
+		return err
+	}
+	if !p.SkipExitConfirmation {
 		approved, err := a.checkExit(ctx, vm, proxy, client.Display(), false, nil)
 		if err != nil || !approved {
 			return err
@@ -219,7 +229,7 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, rest string, allow bool) err
 	go func() {
 		defer a.workers.Done()
 		defer close(s.done)
-		err := a.runSession(life, vm, proxy, dns, allow, p != nil && p.FakeIP, s)
+		err := a.runSession(life, vm, proxy, dns, allow, p, s)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		stopped := life.Err() != nil
@@ -244,7 +254,7 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, rest string, allow bool) err
 	}()
 	return nil
 }
-func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared, fakeIP bool, s *fusionSession) error {
+func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared bool, prefs *profiles.Preferences, s *fusionSession) error {
 	cmd, err := helper("session")
 	if err != nil {
 		return err
@@ -266,7 +276,7 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared, fak
 	}
 	end := context.AfterFunc(ctx, func() { in.Close() })
 	defer end()
-	if err = json.NewEncoder(in).Encode(map[string]any{"VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": fakeIP}); err != nil {
+	if err = json.NewEncoder(in).Encode(map[string]any{"VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "PortMappings": prefs.PortMappings}); err != nil {
 		in.Close()
 		cmd.Wait()
 		return err
@@ -274,16 +284,20 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared, fak
 	a.mu.Lock()
 	s.input = in
 	a.mu.Unlock()
-	r := bufio.NewScanner(out)
-	r.Buffer(make([]byte, 4096), 256*1024)
-	for r.Scan() {
+	r := bufio.NewReader(out)
+	for {
+		header, body, readErr := filebridge.ReadFrame(r, 512*1024)
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
 		var e struct {
 			CleanupError string
 			fusion.LiveEvent
 			Stage           int
 			Detail, Network string
 		}
-		if err = json.Unmarshal(r.Bytes(), &e); err != nil || e.Stage < 0 || e.Stage > 5 {
+		if readErr != nil || json.Unmarshal(header, &e) != nil || e.Stage < 0 || e.Stage > 5 ||
+			e.File.SetDownloadBody(body) != nil || (len(body) > 0 && (e.ID == 0 || e.Error != "")) {
 			in.Close()
 			io.Copy(io.Discard, out)
 			cmd.Wait()
@@ -301,8 +315,8 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared, fak
 			continue
 		}
 		if e.ID != 0 {
-			if e.ID == s.sequence && s.reply != nil {
-				s.reply <- e.LiveEvent
+			if reply := s.replies[e.ID]; reply != nil {
+				reply <- e.LiveEvent
 			}
 			a.mu.Unlock()
 			continue

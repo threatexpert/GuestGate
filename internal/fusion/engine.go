@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"guestgate/internal/fakeip"
+	"guestgate/internal/filebridge"
+	"guestgate/internal/portmap"
 	"guestgate/internal/settings"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
@@ -23,6 +25,7 @@ import (
 )
 
 type Config struct {
+	PortMappings                                                  string
 	VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string
 	FakeIP                                                        bool
 }
@@ -90,6 +93,10 @@ func chooseSubnet(vm string, dns netip.Addr, excludes []netip.Prefix) (netip.Pre
 func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []netip.Prefix, report func(string), commands <-chan Command, emit func(LiveEvent)) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	mappings, err := portmap.Parse(cfg.PortMappings)
+	if err != nil {
+		return err
+	}
 	client, err := upstream.Parse(cfg.Proxy)
 	if err != nil {
 		return err
@@ -144,7 +151,7 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	stopIO := context.AfterFunc(ctx, func() { wire.Close() })
 	defer func() { stopIO(); wire.Close() }()
 	live := &liveRoute{emit: emit, stats: telemetry.SessionStats{Server: client.Display(), DNS: dns.String()}, sample: telemetry.Sample{At: time.Now()}}
-	live.f, err = newForwarding(ctx, client, func(data []byte) error {
+	live.f, err = newForwarding(ctx, client, gw, func(data []byte) error {
 		if err := w.send(s.ethernet(s.clientMAC, 0x0800, data)); err != nil {
 			return err
 		}
@@ -159,6 +166,16 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		cancel()
 		live.f.close(false)
 	}()
+	bindMappings := func(peer netip.Addr) error {
+		if !portmap.Peer(prefix, gw, peer) {
+			return nil
+		}
+		guestIP = peer
+		return mappings.Bind(ctx, live.f.session, gw, peer)
+	}
+	if err := bindMappings(guestIP); err != nil {
+		return err
+	}
 	live.f.transmit(cancel)
 	// Keep control requests responsive even when a guest has no traffic.
 	frames := make(chan []byte, 32)
@@ -193,8 +210,36 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 			live.publish()
 			continue
 		case c := <-commands:
+			if c.Action == "file-manager" {
+				if shared {
+					emit(LiveEvent{ID: c.ID, Error: "文件管理需要专用隔离网络"})
+					continue
+				}
+				live.f.files.Dispatch(live.f.ctx, gw, c.File, func(r filebridge.Result, err error) {
+					if err != nil {
+						emit(LiveEvent{ID: c.ID, Error: err.Error()})
+						return
+					}
+					emit(LiveEvent{ID: c.ID, File: &r})
+				})
+				continue
+			}
+			if c.Action == "port-mappings" {
+				event := LiveEvent{ID: c.ID}
+				if err := mappings.Update(ctx, c.PortMappings, live.f.session, gw, guestIP); err != nil {
+					event.Error = err.Error()
+				}
+				emit(event)
+				continue
+			}
+			old := live.f
 			if err := live.command(ctx, c, dns, cancel); err != nil {
 				return err
+			}
+			if old != live.f {
+				if err := bindMappings(guestIP); err != nil {
+					return err
+				}
 			}
 			continue
 		case f = <-frames:
@@ -205,6 +250,11 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		switch binary.BigEndian.Uint16(f[12:14]) {
 		case 0x0806:
 			if reply := s.arp(f[14:]); reply != nil {
+				if shared {
+					if err := bindMappings(netip.AddrFrom4([4]byte(f[28:32]))); err != nil {
+						return err
+					}
+				}
 				if err = w.send(reply); err != nil {
 					return err
 				}
@@ -240,7 +290,14 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 				continue
 			}
 			dst := netip.AddrFrom4([4]byte(p[16:20]))
-			if !dst.IsGlobalUnicast() || prefix.Contains(dst) || dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			src := netip.AddrFrom4([4]byte(p[12:16]))
+			if shared && src != guestIP {
+				if err := bindMappings(src); err != nil {
+					return err
+				}
+			}
+			toGateway := dst == gw && src == guestIP
+			if !dst.IsGlobalUnicast() || (prefix.Contains(dst) && !toGateway) || dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 				continue
 			}
 			if !online {

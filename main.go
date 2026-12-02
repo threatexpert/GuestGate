@@ -24,6 +24,7 @@ func main() {
 	app := &App{ui}
 	o := &options.App{
 		Title:       "GuestGate",
+		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer: &assetserver.Options{Assets: frontend.Assets}, Bind: []interface{}{app},
 		OnStartup:     func(ctx context.Context) { desktop.AttachWindow(ui, ctx) },
 		OnBeforeClose: func(ctx context.Context) bool { return desktop.BeforeClose(ctx, ui) },

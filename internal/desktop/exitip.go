@@ -38,6 +38,7 @@ func AttachWindow(a *App, ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.windowCtx = ctx
+	a.registerFileDrop(ctx)
 	a.exitChanged = func() { runtime.EventsEmit(ctx, "guestgate:exit-confirmation") }
 }
 

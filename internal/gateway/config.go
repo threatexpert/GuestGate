@@ -9,6 +9,7 @@ import (
 )
 
 type Config struct {
+	PortMappings                 string
 	VM, Proxy, RESTPassword, DNS string
 	FakeIP                       bool
 	AllowHostAccess              bool

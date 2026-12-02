@@ -3,7 +3,7 @@ module guestgate
 go 1.27.1
 
 require (
-	github.com/threatexpert/flowrelay v1.0.2
+	github.com/threatexpert/flowrelay v1.0.3
 	github.com/threatexpert/gonc/v2 v2.6.15
 	github.com/wailsapp/wails/v2 v2.17.1
 	golang.org/x/crypto v0.58.0

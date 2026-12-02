@@ -24,6 +24,8 @@ import (
 
 	"guestgate/internal/capture"
 	"guestgate/internal/dnsrelay"
+	"guestgate/internal/filebridge"
+	"guestgate/internal/portmap"
 	"guestgate/internal/upstream"
 	"guestgate/internal/vmnet"
 )
@@ -31,6 +33,7 @@ import (
 const proxyTCPTimeout = 26 * time.Second
 
 type gatewayHandler struct {
+	files       filebridge.Bridge
 	session     *flowrelay.Session
 	gateway     *gateway
 	crlSlots    chan struct{}
@@ -48,8 +51,8 @@ type gatewayHandler struct {
 	ctx           context.Context
 }
 
-// Identifies a virtual HTTP connection so its bytes bypass TLS capture.
-type crlConnection struct{ net.Conn }
+// Identifies a gateway-local connection so its bytes bypass TLS capture.
+type virtualConnection struct{ net.Conn }
 
 func (h *gatewayHandler) isGateway(ip netip.Addr) bool {
 	return h.gateway != nil && h.gateway.ip == ip
@@ -73,7 +76,7 @@ func (h *gatewayHandler) dialCRL(serve func(net.Conn)) (net.Conn, error) {
 		server.Close()
 		return nil, net.ErrClosed
 	}
-	return crlConnection{client}, nil
+	return virtualConnection{client}, nil
 }
 
 func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) (net.Conn, error) {
@@ -83,6 +86,12 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 		return nil, errors.New("无效的目的地址")
 	}
 	if h.isGateway(peer.Addr()) {
+		if conn, matched, err := h.files.Dial(peer.Port()); matched {
+			if err != nil {
+				return nil, err
+			}
+			return virtualConnection{conn}, nil
+		}
 		if peer.Port() == 80 {
 			if r := h.crlRecorder(); r != nil {
 				return h.dialCRL(func(c net.Conn) {
@@ -155,7 +164,7 @@ func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, re
 		tracked.BindAbort(guest.Abort)
 		remote = tracked.Conn
 	}
-	if _, local := remote.(crlConnection); local {
+	if _, local := remote.(virtualConnection); local {
 		return flowrelay.RelayTCP(ctx, guest, remote)
 	}
 	h.flowMu.Lock()
@@ -234,6 +243,7 @@ type gateway struct {
 	link               *channel.Endpoint
 	upBytes, downBytes atomic.Uint64
 	answeredARP        atomic.Bool
+	peerIPv4           atomic.Uint32
 }
 
 func (g *gateway) recording() *capture.Recorder {
@@ -251,6 +261,13 @@ func (g *gateway) ethernet(data []byte, protocol uint16) error {
 	copy(frame[14:], data)
 	return g.hub.write(frame)
 }
+
+// networkHub has already matched the Ethernet source to this VM's MAC.
+func (g *gateway) observePeer(raw []byte) {
+	if portmap.Peer(g.addresses.subnet, g.ip, netip.AddrFrom4([4]byte(raw))) {
+		g.peerIPv4.Store(binary.BigEndian.Uint32(raw))
+	}
+}
 func (g *gateway) accept(frame []byte) error {
 	switch binary.BigEndian.Uint16(frame[12:14]) {
 	case 0x0806:
@@ -266,6 +283,9 @@ func (g *gateway) accept(frame []byte) error {
 		if e := g.ethernet(reply, 0x0806); e != nil {
 			return e
 		}
+		if bytes.Equal(frame[22:28], g.guest) {
+			g.observePeer(frame[28:32])
+		}
 		g.answeredARP.Store(true)
 	case 0x0800:
 		if g.link == nil || !bytes.Equal(frame[:6], g.mac) || len(frame) < 34 {
@@ -279,6 +299,7 @@ func (g *gateway) accept(frame []byte) error {
 		if size < 20 || size > len(frame)-14 {
 			return nil
 		}
+		g.observePeer(frame[26:30])
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame[14 : 14+size])})
 		g.link.InjectInbound(header.IPv4ProtocolNumber, pkt)
 		pkt.DecRef()
@@ -430,13 +451,14 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 	h.session = session
 	return h, func() {
 		cancel()
+		h.files.Close()
 		session.Close()
 		<-h.dns.Done()
 		h.stopFlows()
 	}, nil
 }
 
-func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upstream.Client, active *atomic.Pointer[capture.Recorder], p *setupProgress, session sessionControl) (result error) {
+func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upstream.Client, mappings *portmap.Mappings, active *atomic.Pointer[capture.Recorder], p *setupProgress, session sessionControl) (result error) {
 	// Detach and shut down this guest's stack before waiting for vmrun or
 	// restarting DHCP. Existing VMnet peers retain their own data paths.
 	var reconnected chan error
@@ -498,6 +520,18 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	route.transmit(&g)
 	waitingSince := time.Now()
 	var lease netip.Addr
+	peerAddress := func() netip.Addr {
+		n := g.peerIPv4.Load()
+		if n == 0 {
+			return netip.Addr{}
+		}
+		var ip [4]byte
+		binary.BigEndian.PutUint32(ip[:], n)
+		return netip.AddrFrom4(ip)
+	}
+	bindMappings := func() error {
+		return mappings.Bind(child, route.handler.session, g.ip, peerAddress())
+	}
 	p.state.Stats.Server, p.state.Stats.DNS = client.Display(), v.dns.String()
 	sample := telemetry.Sample{At: since}
 	var probeResult chan dnsrelay.Health
@@ -535,6 +569,23 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 				res.Error = "会话尚未就绪或已停止"
 			} else {
 				switch cmd.Action {
+				case "file-manager":
+					if !v.isolated {
+						res.Error = "文件管理需要专用隔离网络"
+						break
+					}
+					route.handler.files.Dispatch(route.ctx, g.ip, cmd.File, func(r filebridge.Result, err error) {
+						if err != nil {
+							cmd.reply(ControlResult{Error: err.Error()})
+							return
+						}
+						cmd.reply(ControlResult{File: &r})
+					})
+					continue
+				case "port-mappings":
+					if err := mappings.Update(child, cmd.PortMappings, route.handler.session, g.ip, peerAddress()); err != nil {
+						res.Error = err.Error()
+					}
 				case "connections":
 					page := route.sockets.Page(cmd.Offset, cmd.Query, cmd.Kind)
 					res.Page = &page
@@ -572,6 +623,10 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 						return err
 					}
 					route = next
+					if err := bindMappings(); err != nil {
+						cmd.reply(ControlResult{Error: err.Error()})
+						return err
+					}
 					if probeResult != nil {
 						<-probeResult
 						probeResult = nil
@@ -635,18 +690,26 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 				}
 			}
 			up := g.upBytes.Load()
-			if p.state.Phase == "starting" && up == 0 && !now.Before(nextLeaseRead) {
+			needsPeer := mappings.Enabled() && g.peerIPv4.Load() == 0
+			if p.state.Phase == "starting" && (up == 0 || needsPeer) && !now.Before(nextLeaseRead) {
 				if observed := currentLease(v, since, now); observed.IsValid() {
 					lease = observed
+					g.observePeer(observed.AsSlice())
 				}
 				nextLeaseRead = now.Add(3 * time.Second)
+			}
+			if mappings.Enabled() {
+				if err := bindMappings(); err != nil {
+					return err
+				}
 			}
 			p.state.Stats.Sample(&sample, now, up, g.downBytes.Load())
 			p.state.Stats.LocalTCPError = ""
 			if detail := route.handler.localTCPError.Load(); detail != nil {
 				p.state.Stats.LocalTCPError = *detail
 			}
-			if p.state.Phase == "starting" && child.Err() == nil && (lease.IsValid() || up > 0) {
+			mapped := mappings.Ready()
+			if p.state.Phase == "starting" && child.Err() == nil && mapped && (lease.IsValid() || up > 0) {
 				evidence := "已收到虚拟机 TCP/UDP 流量"
 				if lease.IsValid() {
 					evidence = "已确认本次 DHCP 租约 " + lease.String()
@@ -657,6 +720,9 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 			status := g.status(lease, linkErr)
 			p.state.ShowGuestHelp = leaseHintDue(now.Sub(waitingSince), lease, up)
 			if p.state.Phase != "ready" {
+				if !mapped && up > 0 {
+					status = "正在等待虚拟机的网段内 IPv4 地址以启用端口映射"
+				}
 				p.state.Steps[confirmGuest].Detail = status
 			}
 			if p.state != before || p.activity.pending() {

@@ -6,22 +6,27 @@ final class FusionSession {
     private var stopping = false
     private var child: Process?
     private var control: FileHandle?
-    private let vm, proxy, dns: String
+    private let vm, proxy, dns, portMappings: String
     private let shared, fakeIP: Bool
     let report: (Int, String, String) -> Void
-    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,report:@escaping(Int,String,String)->Void) {
+    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,portMappings:String,report:@escaping(Int,String,String)->Void) {
         self.fakeIP=fakeIP
+        self.portMappings=portMappings
         self.shared=shared;self.vm=vm;self.proxy=proxy;self.dns=dns;self.report=report
     }
-    func command(_ line: String) throws {
+    func command(_ frame: Data) throws {
         lock.lock()
         let pipe = control
         lock.unlock()
-        guard let pipe, line.utf8.count <= 65536 else { throw Failure("会话控制通道不可用") }
-        try pipe.write(contentsOf: Data((line+"\n").utf8))
+        guard let pipe else { throw Failure("会话控制通道不可用") }
+        try pipe.write(contentsOf: frame)
     }
     func stop() {
-        lock.lock();stopping=true;let process=child;lock.unlock()
+        lock.lock()
+        stopping = true
+        let process = child
+        if let channel = control { _ = shutdown(channel.fileDescriptor, SHUT_RDWR) }
+        lock.unlock()
         if let process, process.isRunning { process.terminate() }
     }
     var cancelled: Bool {lock.lock();defer{lock.unlock()};return stopping}
@@ -98,51 +103,53 @@ final class FusionSession {
         let iface=header[1]
         report(2,shared ? "VMnet1 已准备好，正在启动本地转发网关" : "专用网线已创建，正在启动本地转发网关",iface)
         try check()
-        let engine=Process(), config=Pipe(), log=Pipe()
+        let engine = Process()
+        var pair = [Int32](repeating: -1, count: 2)
+        guard gg_control_pair(&pair) == 0 else { throw Failure("无法建立本地控制通道") }
+        let channel = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
+        let engineChannel = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
+        defer { try? channel.close(); try? engineChannel.close() }
         engine.executableURL=bin.appendingPathComponent("guestgate-engine")
-        engine.standardOutput=wire;engine.standardInput=config;engine.standardError=log
+        // Commands, replies and progress share one private duplex socket.
+        // Library stderr cannot inject log bytes into the file stream.
+        engine.standardOutput=wire;engine.standardInput=engineChannel;engine.standardError=FileHandle.nullDevice
         try engine.run()
-        try wire.close()
-        lock.lock();child=engine;control=config.fileHandleForWriting;lock.unlock()
         defer {
-            config.fileHandleForWriting.closeFile()
+            lock.lock();child=nil;control=nil;lock.unlock()
+            _ = shutdown(channel.fileDescriptor, SHUT_RDWR)
             if engine.isRunning {engine.terminate()}
             engine.waitUntilExit()
-            lock.lock();child=nil;control=nil;lock.unlock()
         }
-        try check()
-        var cfg: [String:Any]=["FakeIP":fakeIP,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
+        try engineChannel.close()
+        try wire.close()
+        var cfg: [String:Any]=["PortMappings":portMappings,"FakeIP":fakeIP,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)
-        try config.fileHandleForWriting.write(contentsOf:json)
-        let reader=log.fileHandleForReading
-        var pending=Data(),attached=false
-        while !cancelled {
-            let data=reader.availableData
-            if data.isEmpty {break}
-            pending.append(data)
-            while let pos=pending.firstIndex(of:10) {
-                let line=String(decoding:pending[..<pos],as:UTF8.self)
-                pending.removeSubrange(...pos)
-                if line.hasPrefix("LIVE ") {
-                    try FileHandle.standardOutput.write(contentsOf:Data((line.dropFirst(5)+"\n").utf8))
-                    continue
-                }
-                if line.hasPrefix("ERROR ") {throw Failure(String(line.dropFirst(6)))}
-                if line.hasPrefix("READY "), !attached {
-                    let fields=line.split(separator:" ")
-                    guard fields.count==4 else {throw Failure("网关状态无效")}
-                    try check();report(3,"本地网关已就绪，虚拟机将使用 \(fields[1]) 作为默认网关",iface)
-                    try fusion.attach(vm,nic,password,iface)
-                    attached=true
-                    report(4,"等待虚拟机接入 · 网关 \(fields[1]) · DNS \(fields[3])",iface)
-                } else if attached && line.hasPrefix("LEASE ") {
-                    report(4,"已通过 DHCP 为虚拟机分配 IP 地址 \(line.dropFirst(6))",iface)
-                } else if attached && line=="ONLINE" {
-                    report(5,"已收到虚拟机流量",iface)
-                }
+        try channel.write(contentsOf: json)
+        lock.lock();child=engine;control=channel;lock.unlock()
+        try check()
+        let reader = IPCReader(channel)
+        var attached = false
+        while !cancelled, let header = try reader.header(limit: 512 * 1024 + 13) {
+            if header.starts(with: "LIVE ".utf8) {
+                let frame = try reader.frame(header: Data(header.dropFirst(5)))
+                try FileHandle.standardOutput.write(contentsOf: frame)
+                continue
             }
-            if pending.count>65536 {throw Failure("网关状态数据无效")}
+            let line = String(decoding: header, as: UTF8.self)
+            if line.hasPrefix("ERROR ") {throw Failure(String(line.dropFirst(6)))}
+            if line.hasPrefix("READY "), !attached {
+                let fields=line.split(separator:" ")
+                guard fields.count==4 else {throw Failure("网关状态无效")}
+                try check();report(3,"本地网关已就绪，虚拟机将使用 \(fields[1]) 作为默认网关",iface)
+                try fusion.attach(vm,nic,password,iface)
+                attached=true
+                report(4,"等待虚拟机接入 · 网关 \(fields[1]) · DNS \(fields[3])",iface)
+            } else if attached && line.hasPrefix("LEASE ") {
+                report(4,"已通过 DHCP 为虚拟机分配 IP 地址 \(line.dropFirst(6))",iface)
+            } else if attached && line=="ONLINE" {
+                report(5,"已收到虚拟机流量",iface)
+            }
         }
         if !cancelled {throw Failure("虚拟网卡或代理引擎已退出，网络通道已关闭")}
     }

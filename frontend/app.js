@@ -7,7 +7,7 @@ const form = el("settings");
 const fields = form.elements;
 const machines = new Map();
 const cards = new Map();
-const phaseNames = {starting:"正在启用", ready:"代理运行中", stopping:"正在停止", stopped:"已停止", error:"失败"};
+const runningPhaseLabels = {starting:"未就绪", ready:"已就绪", stopping:"正在停止"};
 const stepIcons = {
   pending:   {label:"待执行", path:"M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M10 6v4l3 2"},
   active:    {label:"进行中", path:"M10 3a7 7 0 1 1-7 7"},
@@ -86,6 +86,7 @@ function paintForm(fill = false) {
   }
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
   for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  syncPortMappings(row, state);
   el("capture-help").hidden=!row.prefs.RecordTraffic;
   el("switch-note").hidden = !!state?.Running;
   setText(el("switch-note"), isolated
@@ -98,7 +99,7 @@ function paintForm(fill = false) {
   el("uac-note").hidden = !needsElevation || Object.values(states).some(s => s.Running);
   start.hidden = !!state?.Running;
   start.disabled = !!(locked || networkNotice || problem || !row.prefs.Proxy.trim() || (needsREST && !row.prefs.RESTPassword));
-  const startLabel = state?.Running ? phaseNames[state.Phase] : networkNotice ? "启用代理" : isolated ? "启用隔离网络并代理" : switching ? "切换到仅主机网络并启用代理" : "启用代理";
+  const startLabel = networkNotice ? "启用代理" : isolated ? "启用隔离网络并代理" : switching ? "切换到仅主机网络并启用代理" : "启用代理";
   setText(start, row.busy && !state?.Running && !row.prefs.SkipExitConfirmation ? "正在确认出口 IP…" : startLabel);
 }
 
@@ -120,6 +121,7 @@ function showPage(id) {
 el("open-about").onclick = () => showPage("about-page");
 
 function choose(key) {
+  if (selected !== key && el("port-map-dialog").open) el("port-map-dialog").close();
   proxyEditor.set("");
   selected = key;
   for (const [k,r] of machines) r.tile.setAttribute("aria-pressed",String(activePage === "vm-page" && k === key));
@@ -189,16 +191,17 @@ function drawTiles() {
   const visible=[];
   for (const row of machines.values()) {
     const {vm,tile,key}=row;
-    const running=!!states[key]?.Running;
+    const state=states[key], running=!!state?.Running;
     if (running) active++;
     tile.hidden=!running && (!row.present || activeOnly);
     if (!running && !row.present) continue;
     count++;
     if (!tile.hidden) visible.push(key);
-    tile.classList.toggle("has-session",running);
+    if (running) tile.dataset.phase=state.Phase;
+    else delete tile.dataset.phase;
     tile.title=displayPath(vm.Path);
     setRawText(tile.querySelector("strong"), vm.Name);
-    setText(tile.querySelector("small"), states[key]?.Running ? sessionBadge(states[key]).text : vm.CurrentNetwork);
+    setText(tile.querySelector("small"), running ? runningPhaseLabels[state.Phase] : vm.CurrentNetwork);
     setRawText(tile.querySelector(".tile-path"), names.get(vm.Name)>1 ? displayPath(vm.Path) : "");
   }
   setText(el("count"), hasMachineList ? String(count) : "");
@@ -248,11 +251,6 @@ function formatBytes(bytes) {
   return bytes.toFixed(level && bytes < 100 ? 1 : 0) + " " + units[level];
 }
 
-function sessionBadge(state) {
-  if (state.Phase === "starting") return {tone:"waiting", text:"尚未就绪"};
-  return {tone:state.Phase, text:state.Phase === "ready" ? "已就绪" : phaseNames[state.Phase]};
-}
-
 function showTelemetry(card, state) {
   const panel = card.querySelector(".telemetry"), stats = state.Stats;
   panel.hidden = !state.Running || state.Phase !== "ready" || !stats?.Server;
@@ -291,9 +289,6 @@ function drawSessions() {
     setRawText(card.querySelector("h3"), vm?.Name || key.split(/[\\/]/).pop());
     setRawText(card.querySelector(".path"), displayPath(vm?.Path || key));
     const done=state.Steps.filter(s=>s.State==="done" || s.State==="skipped").length;
-    const badge = sessionBadge(state);
-    card.dataset.tone = badge.tone;
-    setText(card.querySelector(".phase"), badge.text);
     paintSessionControls(card,state);
     card.querySelector(".isolation-status").hidden = !(state.Running && state.Phase === "ready");
     setText(card.querySelector(".isolation-status span"), state.IsolatedNetwork ? "专用隔离网络 · 对外连接经上游代理" : "共享仅主机网络 · 可直连宿主机开放的端口");
@@ -513,7 +508,7 @@ async function updateStates() {
   const next=await api.States();
   if (ticket!==stateRequest) return;
   const sessionEnded=Object.entries(next).some(([key,s])=>states[key]?.Running && !s.Running);
-  states=next;syncConnectionDialog();drawSessions();drawTiles();paintForm();
+  states=next;syncConnectionDialog();syncFileManager();drawSessions();drawTiles();paintForm();
   if (sessionEnded) refresh();
 }
 
@@ -529,6 +524,7 @@ for (const link of document.querySelectorAll('a[aria-haspopup="dialog"]')) {
   link.onclick=event=>{
     event.preventDefault();
     if (link.getAttribute("aria-controls") === "capture-dialog") { showCaptureSettings(); return; }
+    if (link.getAttribute("aria-controls") === "port-map-dialog") { openPortMappings(selected); return; }
     el(link.getAttribute("aria-controls")).showModal();
   };
 }
@@ -568,8 +564,10 @@ function showCleanup(report) {
 el("closing").oncancel=event=>event.preventDefault();
 el("close-finish").onclick=()=>window.runtime.Quit();
 window.runtime.EventsOn("guestgate:closing",showCleanup);
+initPortMappings();
 initRouteDialog();
 initConnectionDialog();
+initFileManager();
 async function initialize() {
   const env = await window.runtime.Environment();
   fusionHost = env.platform === "darwin";
