@@ -21,14 +21,14 @@ If the proxy disconnects or GuestGate stops, the VM stays on the selected networ
 
 ## Choose a download
 
-Choose the ZIP for the **host that runs GuestGate**. Each filename includes the version. The examples below use `v1.0.5`. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors.
+Choose the ZIP for the **host that runs GuestGate**. In the filenames below, `vX.Y.Z` represents the release tag. The `amd64` packages are for Intel or AMD x64 processors, and `arm64` packages are for ARM64 processors. [Download the latest release](https://github.com/threatexpert/GuestGate/releases/latest)
 
-| Host | Example package | Compatibility |
+| Host | Package filename format | Compatibility |
 | --- | --- | --- |
-| Windows x64 | `GuestGate-v1.0.5-windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `GuestGate-v1.0.5-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
-| Intel Mac | `GuestGate-v1.0.5-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
-| Apple silicon Mac | `GuestGate-v1.0.5-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
+| Windows x64 | `GuestGate-vX.Y.Z-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-vX.Y.Z-windows-arm64.zip` | The recording DLL has been tested on Windows 11 ARM. The Workstation gateway requires compatible host drivers. |
+| Intel Mac | `GuestGate-vX.Y.Z-macos-amd64.zip` | Tested under Rosetta, including listing Fusion VMs. Testing on Intel Mac hardware is pending. |
+| Apple silicon Mac | `GuestGate-vX.Y.Z-macos-arm64.zip` | Tested with VMware Fusion and a Windows 11 ARM guest. |
 
 Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Workstation system requirements](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -161,7 +161,7 @@ The script signs locally by default. Set `CODESIGN_IDENTITY` to use a specific s
 
 ## GitHub Actions builds and releases
 
-To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH`, such as `v1.0.5`, to trigger the build and release workflow.
+To release a version, update the version in the UI, Windows resources, and macOS app, then push the corresponding commit to `main`. Create and push a new tag matching `vMAJOR.MINOR.PATCH` to trigger the build and release workflow.
 
 The workflow builds Windows and macOS packages for x64 and ARM64. After both platforms pass their tests and all four ZIPs pass validation, it publishes the packages together on GitHub Releases. The macOS packages use local signing.
 

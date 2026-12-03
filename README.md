@@ -19,14 +19,14 @@ GuestGate 为 VMware Workstation（Windows）和 VMware Fusion（macOS）虚拟�
 
 ## 选择下载包
 
-按运行 GuestGate 的**宿主机**选择 ZIP。每个发布包的文件名都包含版本号，下表以 `v1.0.5` 为例。`amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。
+按运行 GuestGate 的**宿主机**选择 ZIP。下表中的 `vX.Y.Z` 代表发布标签。`amd64` 表示 Intel 或 AMD 的 x64 架构，`arm64` 表示 ARM64。[下载最新发布包](https://github.com/threatexpert/GuestGate/releases/latest)
 
-| 宿主机 | 发布包文件名示例 | 适用情况 |
+| 宿主机 | 发布包文件名格式 | 适用情况 |
 | --- | --- | --- |
-| Windows x64 | `GuestGate-v1.0.5-windows-amd64.zip` | VMware Workstation |
-| Windows ARM64 | `GuestGate-v1.0.5-windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
-| Intel Mac | `GuestGate-v1.0.5-macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
-| Apple 芯片 Mac | `GuestGate-v1.0.5-macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
+| Windows x64 | `GuestGate-vX.Y.Z-windows-amd64.zip` | VMware Workstation |
+| Windows ARM64 | `GuestGate-vX.Y.Z-windows-arm64.zip` | 录制 DLL 已在 Windows 11 ARM 实测；Workstation 网关仍需兼容的宿主机驱动 |
+| Intel Mac | `GuestGate-vX.Y.Z-macos-amd64.zip` | 已通过 Rosetta 测试并列出 Fusion 虚拟机；待 Intel Mac 实机验证 |
+| Apple 芯片 Mac | `GuestGate-vX.Y.Z-macos-arm64.zip` | VMware Fusion，已用 Windows 11 ARM 客户机实测 |
 
 Broadcom 列出的 Workstation 宿主机处理器为 Intel 或 AMD x86-64。[VMware Workstation 系统要求](https://knowledge.broadcom.com/external/article?legacyId=90112)
 
@@ -146,7 +146,7 @@ sh scripts/build-macos.sh dist arm64      # 仅 Apple 芯片；Intel 使用 amd6
 
 ## GitHub 自动构建与发布
 
-只有向 GitHub 推送新的 `v主版本.次版本.修订号` 标签（例如 `v1.0.5`）才会构建并发布。打标签前，先同步界面、Windows 资源和 macOS 应用版本，并将对应提交推送到 `main`。
+只有向 GitHub 推送新的 `v主版本.次版本.修订号` 标签才会构建并发布。打标签前，先同步界面、Windows 资源和 macOS 应用版本，并将对应提交推送到 `main`。
 
 工作流构建 Windows 和 macOS 的 x64、ARM64 包。两个平台的测试通过且四个 ZIP 校验成功后，工作流将它们一起发布到 GitHub Releases。macOS 包使用本地签名。
 
