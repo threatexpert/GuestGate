@@ -276,7 +276,7 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared bool
 	}
 	end := context.AfterFunc(ctx, func() { in.Close() })
 	defer end()
-	if err = json.NewEncoder(in).Encode(map[string]any{"VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "PortMappings": prefs.PortMappings}); err != nil {
+	if err = json.NewEncoder(in).Encode(map[string]any{"VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "EnableIPv6": prefs.EnableIPv6, "PortMappings": prefs.PortMappings}); err != nil {
 		in.Close()
 		cmd.Wait()
 		return err

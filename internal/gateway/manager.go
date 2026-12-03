@@ -342,7 +342,7 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
-	return m.gatewayRun(ctx, v, dev, client, mappings, &active, p, session)
+	return m.gatewayRun(ctx, v, dev, client, mappings, &active, p, session, cfg.EnableIPv6)
 }
 
 func ServeManager(in io.Reader, out io.Writer) error {

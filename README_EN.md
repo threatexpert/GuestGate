@@ -111,6 +111,8 @@ For GONC, set `psk` to the upstream’s pre-shared key. For HTTP Basic authentic
 
 Each session chooses either `198.18.0.0/16` or `198.19.0.0/16` to avoid the guest subnet and configured DNS address. Mappings are private to the VM, survive upstream switches and connection resets, and are released when the session ends. Leave FakeIP off to observe real DNS answers or NXDOMAIN responses, or to reach an actual service in the reserved range. Other record types and queries requesting DNSSEC data use the configured resolver. Application-managed DoH and DoT are forwarded as ordinary proxy traffic.
 
+**Enable IPv6** defaults to off and takes effect at the VM’s next proxy session. It works in both strict isolation and host-only modes. At startup, GuestGate checks IPv6 egress through the selected proxy in the background while IPv4 starts as usual. After the check passes, the gateway sends that VM a router advertisement. Guests with IPv6 autoconfiguration gain an address and default route and can reach literal IPv6 destinations through the proxy. UDP availability depends on the upstream. Use **Test upstream proxy** to retry a failed IPv6 check.
+
 A guest UDP flow to destination port 53 expires after 15 seconds of inactivity. Each query received from the guest or reply sent to the guest restarts the timer. Expiry cancels any outstanding query on that flow. Other flows can continue using the upstream DNS association shared by the VM. UDP flows to other ports use a 60-second idle timeout.
 
 By default, GuestGate forwards DNS through the upstream over TCP. It switches to UDP only after the current session’s UDP probe receives a DNS response. If a UDP lookup fails, it retries over TCP through the same proxy.

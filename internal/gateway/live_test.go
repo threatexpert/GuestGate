@@ -17,8 +17,10 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"io"
 	"net"
 	"net/http"
@@ -157,8 +159,14 @@ func TestSwitchDropsTCPAndUDPControlBeforeNewForwarding(t *testing.T) {
 // VMnet frame interface and SOCKS negotiation, including the final RST.
 func connectGuestWire(t *testing.T, g *gateway, wire *testWire) (*stack.Stack, func()) {
 	t.Helper()
-	guest := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
-	link := channel.New(64, 1500, "")
+	protocols := []stack.NetworkProtocolFactory{ipv4.NewProtocol}
+	if g.ipv6 != nil {
+		protocols = append(protocols, ipv6.NewProtocolWithOptions(ipv6.Options{
+			NDPConfigs: ipv6.DefaultNDPConfigurations(), AutoGenLinkLocal: true,
+		}))
+	}
+	guest := stack.New(stack.Options{NetworkProtocols: protocols, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
+	link := channel.New(64, 1500, tcpip.LinkAddress(g.guest))
 	if e := guest.CreateNIC(1, link); e != nil {
 		t.Fatal(e)
 	}
@@ -179,8 +187,13 @@ func connectGuestWire(t *testing.T, g *gateway, wire *testWire) (*stack.Stack, f
 			frame := make([]byte, 14)
 			copy(frame, g.mac)
 			copy(frame[6:], g.guest)
-			binary.BigEndian.PutUint16(frame[12:], 0x800)
-			frame = append(frame, b.Flatten()...)
+			data := b.Flatten()
+			kind := uint16(0x0800)
+			if header.IPVersion(data) == 6 {
+				kind = 0x86dd
+			}
+			binary.BigEndian.PutUint16(frame[12:], kind)
+			frame = append(frame, data...)
 			b.Release()
 			pkt.DecRef()
 			g.hub.mu.RLock()
@@ -194,8 +207,12 @@ func connectGuestWire(t *testing.T, g *gateway, wire *testWire) (*stack.Stack, f
 			case <-ctx.Done():
 				return
 			case frame := <-wire.out:
+				protocol := ipv4.ProtocolNumber
+				if binary.BigEndian.Uint16(frame[12:]) == 0x86dd {
+					protocol = ipv6.ProtocolNumber
+				}
 				pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame[14:])})
-				link.InjectInbound(ipv4.ProtocolNumber, pkt)
+				link.InjectInbound(protocol, pkt)
 				pkt.DecRef()
 			}
 		}

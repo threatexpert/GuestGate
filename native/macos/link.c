@@ -115,7 +115,8 @@ static int full(int fd, bool output, void *data, size_t len) {
     return len ? -1 : 0;
 }
 int main(int argc, char **argv) {
-    if (argc!=3 || geteuid()!=0) return 1;
+    bool ipv6=argc==4 && !strcmp(argv[3],"ipv6");
+    if ((argc!=3 && !ipv6) || geteuid()!=0) return 1;
     struct sockaddr_un address={.sun_family=AF_UNIX};
     if (strlcpy(address.sun_path,argv[2],sizeof address.sun_path)>=sizeof address.sun_path) return 1;
     int sock=socket(AF_UNIX,SOCK_STREAM,0);
@@ -182,6 +183,7 @@ int main(int argc, char **argv) {
     char err[PCAP_ERRBUF_SIZE];pcap_t *pc=pcap_create(right,err);
     if (!pc) return fail("无法打开 macOS 报文接口");
     pcap_set_snaplen(pc,2048);pcap_set_timeout(pc,50);pcap_set_immediate_mode(pc,1);
+    if (ipv6) pcap_set_promisc(pc,1);
     if (pcap_activate(pc)<0||pcap_datalink(pc)!=DLT_EN10MB||pcap_setdirection(pc,PCAP_D_IN)||pcap_setnonblock(pc,1,err))
         return fail("无法启用专用以太网接口");
     int bpf=pcap_get_selectable_fd(pc);

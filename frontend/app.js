@@ -81,11 +81,12 @@ function paintForm(fill = false) {
     fields.rest.value = row.prefs.RESTPassword || "";
     fields.blockHost.checked=isolated;
     fields.fakeIP.checked=!!row.prefs.FakeIP;
+    fields.ipv6.checked=!!row.prefs.EnableIPv6;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
   }
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
-  for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
   syncPortMappings(row, state);
   el("capture-help").hidden=!row.prefs.RecordTraffic;
   el("switch-note").hidden = !!state?.Running;
@@ -263,9 +264,15 @@ function showTelemetry(card, state) {
   const health = stats.Health;
   const probe = panel.querySelector(".probe-upstream");
   const probing = !!stats.Probing || !!probe.dataset.sending;
-  probe.disabled = probing;
+  probe.disabled = probing || stats.IPv6 === "probing";
   setText(probe, probing ? "探测中…" : "探测上游代理");
   for (const row of panel.querySelectorAll("[data-check]")) {
+    if (row.dataset.check === "IPv6") {
+      row.hidden = !stats.IPv6;
+      row.dataset.state = stats.IPv6 || "pending";
+      setText(row.querySelector("b"), {ok:"已启用", error:"探测未通过", probing:"探测中"}[stats.IPv6] || "");
+      continue;
+    }
     const key = row.dataset.check, result = health?.[key];
     const labels = {ok:key === "Service" ? "正常" : "可用", error:key === "Service" ? "异常" : "探测失败", unsupported:"不支持", blocked:"未执行", probing:"探测中"};
     row.dataset.state = probing ? "probing" : result?.State || "pending";
@@ -330,7 +337,7 @@ function drawSessions() {
 form.oninput=()=>{
   const row=machines.get(selected);
   if (!row?.loaded) return;
-  row.prefs={...row.prefs,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
+  row.prefs={...row.prefs,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
   row.error=""; save(row);paintForm();
 };
 el("export-ca").onclick=async()=>{

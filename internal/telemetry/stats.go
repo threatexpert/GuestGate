@@ -9,6 +9,7 @@ type SessionStats struct {
 	TCPConnections, UDPControls int
 	Server, DNS, LocalTCPError  string
 	Health                      dnsrelay.Health
+	IPv6                        string
 	Probing                     bool
 	UpBytes, DownBytes          uint64
 	UpRate, DownRate            uint64

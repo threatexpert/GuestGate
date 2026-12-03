@@ -7,10 +7,11 @@ final class FusionSession {
     private var child: Process?
     private var control: FileHandle?
     private let vm, proxy, dns, portMappings: String
-    private let shared, fakeIP: Bool
+    private let shared, fakeIP, enableIPv6: Bool
     let report: (Int, String, String) -> Void
-    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,portMappings:String,report:@escaping(Int,String,String)->Void) {
+    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,enableIPv6:Bool,portMappings:String,report:@escaping(Int,String,String)->Void) {
         self.fakeIP=fakeIP
+        self.enableIPv6=enableIPv6
         self.portMappings=portMappings
         self.shared=shared;self.vm=vm;self.proxy=proxy;self.dns=dns;self.report=report
     }
@@ -77,7 +78,7 @@ final class FusionSession {
           end timeout
         end run
         """
-        admin.arguments=["-e",script,bin.appendingPathComponent(shared ? "guestgate-shared" : "guestgate-link").path,identity,path] + (shared ? [nic.mac,dns] : [])
+        admin.arguments=["-e",script,bin.appendingPathComponent(shared ? "guestgate-shared" : "guestgate-link").path,identity,path] + (shared ? [nic.mac,dns] : []) + (enableIPv6 ? ["ipv6"] : [])
         admin.standardOutput=FileHandle.nullDevice;admin.standardError=FileHandle.nullDevice
         admin.standardInput=FileHandle.nullDevice
         report(1,shared ? "等待 macOS 授权配置 VMnet1 的 DHCP 和网关" : "等待 macOS 授权创建专用网线","")
@@ -122,7 +123,7 @@ final class FusionSession {
         }
         try engineChannel.close()
         try wire.close()
-        var cfg: [String:Any]=["PortMappings":portMappings,"FakeIP":fakeIP,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
+        var cfg: [String:Any]=["PortMappings":portMappings,"FakeIP":fakeIP,"EnableIPv6":enableIPv6,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)
         try channel.write(contentsOf: json)

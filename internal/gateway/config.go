@@ -12,6 +12,7 @@ type Config struct {
 	PortMappings                 string
 	VM, Proxy, RESTPassword, DNS string
 	FakeIP                       bool
+	EnableIPv6                   bool
 	AllowHostAccess              bool
 	RecordTraffic                bool
 	RecordingRoot                string

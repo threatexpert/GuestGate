@@ -14,6 +14,7 @@ import (
 
 	"guestgate/internal/fakeip"
 	"guestgate/internal/filebridge"
+	"guestgate/internal/guestipv6"
 	"guestgate/internal/portmap"
 	"guestgate/internal/settings"
 	"guestgate/internal/telemetry"
@@ -28,6 +29,7 @@ type Config struct {
 	PortMappings                                                  string
 	VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string
 	FakeIP                                                        bool
+	EnableIPv6                                                    bool
 }
 
 type frameWire struct {
@@ -151,13 +153,17 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	stopIO := context.AfterFunc(ctx, func() { wire.Close() })
 	defer func() { stopIO(); wire.Close() }()
 	live := &liveRoute{emit: emit, stats: telemetry.SessionStats{Server: client.Display(), DNS: dns.String()}, sample: telemetry.Sample{At: time.Now()}}
-	live.f, err = newForwarding(ctx, client, gw, func(data []byte) error {
-		if err := w.send(s.ethernet(s.clientMAC, 0x0800, data)); err != nil {
+	if cfg.EnableIPv6 {
+		live.ipv6 = guestipv6.New(cfg.VM+"\x00"+cmac.String(), func() net.HardwareAddr { return gmac },
+			func(packet []byte) error { return w.send(s.ethernet(s.clientMAC, guestipv6.EtherType, packet)) })
+	}
+	live.f, err = newForwarding(ctx, client, gw, func(data []byte, kind uint16) error {
+		if err := w.send(s.ethernet(s.clientMAC, kind, data)); err != nil {
 			return err
 		}
 		live.down.Add(uint64(len(data)))
 		return nil
-	})
+	}, cfg.EnableIPv6)
 	if err != nil {
 		return err
 	}
@@ -184,11 +190,19 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	online := false
+	markOnline := func() {
+		if !online {
+			online = true
+			report("ONLINE")
+			live.startProbe(dns)
+		}
+	}
 	clientLabel := s.client.String()
 	if shared {
 		clientLabel = "DHCP"
 	}
 	report("READY " + gw.String() + " " + clientLabel + " " + dns.String())
+	live.startIPv6Probe()
 	var firstLease sync.Once
 	for {
 		var f []byte
@@ -198,6 +212,11 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		case err := <-readErr:
 			return err
 		case now := <-tick.C:
+			if live.ipv6 != nil {
+				if err := live.ipv6.Refresh(now); err != nil {
+					return err
+				}
+			}
 			if online {
 				live.stats.Sample(&live.sample, now, live.up, live.down.Load())
 				live.publish()
@@ -207,6 +226,17 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 			live.probe = nil
 			live.stats.Health = health
 			live.stats.Probing = false
+			live.publish()
+			continue
+		case ok := <-live.v6Probe:
+			live.v6Probe = nil
+			if err := live.ipv6.SetActive(ok); err != nil {
+				return err
+			}
+			live.stats.IPv6 = "error"
+			if ok {
+				live.stats.IPv6 = "ok"
+			}
 			live.publish()
 			continue
 		case c := <-commands:
@@ -259,6 +289,21 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 					return err
 				}
 			}
+		case guestipv6.EtherType:
+			if live.ipv6 == nil {
+				continue
+			}
+			packet, err := live.ipv6.Receive(f[14:], bytes.Equal(f[:6], gmac))
+			if err != nil {
+				return err
+			}
+			if packet != nil {
+				markOnline()
+				pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(packet)})
+				live.f.link.InjectInbound(header.IPv6ProtocolNumber, pkt)
+				pkt.DecRef()
+				live.up += uint64(len(packet))
+			}
 		case 0x0800:
 			p := f[14:]
 			if len(p) < 20 || p[0]>>4 != 4 {
@@ -300,11 +345,7 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 			if !dst.IsGlobalUnicast() || (prefix.Contains(dst) && !toGateway) || dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 				continue
 			}
-			if !online {
-				online = true
-				report("ONLINE")
-				live.startProbe(dns)
-			}
+			markOnline()
 			live.up += uint64(len(p))
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
 			live.f.link.InjectInbound(header.IPv4ProtocolNumber, pkt)

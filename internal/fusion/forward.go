@@ -10,11 +10,13 @@ import (
 
 	"guestgate/internal/dnsrelay"
 	"guestgate/internal/filebridge"
+	"guestgate/internal/guestipv6"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
 
 	"github.com/threatexpert/flowrelay"
 	"github.com/threatexpert/flowrelay/core/adapter"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -47,7 +49,7 @@ type forwarding struct {
 	session   *flowrelay.Session
 	stopTX    context.CancelFunc
 	sent      chan struct{}
-	send      func([]byte) error
+	send      func([]byte, uint16) error
 }
 
 func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.Conn, error) {
@@ -106,7 +108,7 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 	})
 }
 
-func newForwarding(parent context.Context, c *upstream.Client, gatewayIP netip.Addr, send func([]byte) error) (*forwarding, error) {
+func newForwarding(parent context.Context, c *upstream.Client, gatewayIP netip.Addr, send func([]byte, uint16) error, enableIPv6 bool) (*forwarding, error) {
 	ctx, cancel := context.WithCancel(parent)
 	f := &forwarding{
 		gatewayIP: gatewayIP, ctx: ctx, cancel: cancel, client: c, sockets: c.TrackConnections(),
@@ -114,7 +116,7 @@ func newForwarding(parent context.Context, c *upstream.Client, gatewayIP netip.A
 		link: channel.New(256, 1500, ""), send: send,
 	}
 	session, err := dnsrelay.StartGuestSession(ctx, flowrelay.Config{
-		Link: f.link, Outbound: f, RejectIPv6: true, ServeTCP: serveTCP, ServeUDP: f.serveUDP,
+		Link: f.link, Outbound: f, RejectIPv6: !enableIPv6, ServeTCP: serveTCP, ServeUDP: f.serveUDP,
 	})
 	if err != nil {
 		cancel()
@@ -130,7 +132,12 @@ func (f *forwarding) write(p *stack.PacketBuffer) error {
 	defer p.DecRef()
 	b := p.ToBuffer()
 	defer b.Release()
-	return f.send(b.Flatten())
+	data := b.Flatten()
+	kind := uint16(0x0800)
+	if header.IPVersion(data) == 6 {
+		kind = guestipv6.EtherType
+	}
+	return f.send(data, kind)
 }
 func (f *forwarding) transmit(onError func()) {
 	ctx, stop := context.WithCancel(f.ctx)
@@ -180,13 +187,15 @@ func (f *forwarding) close(reset bool) error {
 }
 
 type liveRoute struct {
-	f      *forwarding
-	stats  telemetry.SessionStats
-	sample telemetry.Sample
-	up     uint64
-	down   atomic.Uint64
-	probe  chan dnsrelay.Health
-	emit   func(LiveEvent)
+	f       *forwarding
+	stats   telemetry.SessionStats
+	sample  telemetry.Sample
+	up      uint64
+	down    atomic.Uint64
+	probe   chan dnsrelay.Health
+	ipv6    *guestipv6.Router
+	v6Probe <-chan bool
+	emit    func(LiveEvent)
 }
 
 func (l *liveRoute) publish() {
@@ -203,12 +212,20 @@ func (l *liveRoute) startProbe(dns netip.Addr) {
 	l.publish()
 	go func(f *forwarding) { ch <- f.dns.Check(f.ctx, dns) }(l.f)
 }
+
+func (l *liveRoute) startIPv6Probe() {
+	if l.ipv6 != nil && l.v6Probe == nil {
+		l.stats.IPv6 = "probing"
+		l.v6Probe = dnsrelay.ProbeIPv6(l.f.ctx, l.f.client)
+	}
+}
 func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onError func()) error {
 	response := LiveEvent{ID: c.ID}
 	var err error
 	switch c.Action {
 	case "probe":
 		l.startProbe(dns)
+		l.startIPv6Probe()
 	case "connections":
 		page := l.f.sockets.Page(c.Offset, c.Query, c.Kind)
 		response.Page = &page
@@ -226,9 +243,15 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 		}
 		var next *forwarding
 		client.FakeIPs = l.f.client.FakeIPs
-		next, err = newForwarding(ctx, client, l.f.gatewayIP, l.f.send)
+		next, err = newForwarding(ctx, client, l.f.gatewayIP, l.f.send, l.ipv6 != nil)
 		if err != nil {
 			break
+		}
+		if l.ipv6 != nil && c.Action == "switch" {
+			if err := l.ipv6.SetActive(false); err != nil {
+				next.close(false)
+				return err
+			}
 		}
 		if err = l.f.close(true); err != nil {
 			next.close(false)
@@ -240,6 +263,8 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 		l.stats.Health = dnsrelay.Health{}
 		l.stats.Server = client.Display()
 		next.transmit(onError)
+		l.v6Probe = nil
+		l.startIPv6Probe()
 		l.publish()
 	default:
 		err = errors.New("未知的会话操作")

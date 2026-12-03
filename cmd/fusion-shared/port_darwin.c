@@ -11,20 +11,22 @@
 
 static pcap_t *rx,*tx;
 static unsigned char own[6],guest[6];
-static int data_fd;
-static pcap_t *open_bridge(const char *name){
+static int data_fd,ipv6;
+static pcap_t *open_bridge(const char *name,int promiscuous){
     char error[PCAP_ERRBUF_SIZE];
     pcap_t *p=pcap_create(name,error);
     if(!p)return NULL;
     pcap_set_snaplen(p,2048);pcap_set_timeout(p,50);pcap_set_immediate_mode(p,1);
+    if(promiscuous)pcap_set_promisc(p,1);
     if(pcap_activate(p)<0||pcap_datalink(p)!=DLT_EN10MB||pcap_setnonblock(p,1,error)){
         pcap_close(p);return NULL;
     }
     return p;
 }
 void gg_bridge_close(void){if(rx)pcap_close(rx);if(tx)pcap_close(tx);rx=tx=NULL;}
-int gg_bridge_open(const char *name,const unsigned char *mac,const unsigned char *client){
-    gg_bridge_close();rx=open_bridge(name);tx=open_bridge(name);if(!rx||!tx)return -1;
+int gg_bridge_open(const char *name,const unsigned char *mac,const unsigned char *client,int capture_ipv6){
+    gg_bridge_close();rx=open_bridge(name,capture_ipv6);tx=open_bridge(name,0);if(!rx||!tx)return -1;
+    ipv6=capture_ipv6;
     memcpy(own,mac,6);memcpy(guest,client,6);return 0;
 }
 static int receive_frame(unsigned char *out){
@@ -65,7 +67,9 @@ static void *capture(void *unused){
         if(n<0)break;
         if(!n){int rc=poll(&pollfd,1,500);if(rc<0&&errno!=EINTR)break;if(pollfd.revents&(POLLERR|POLLHUP|POLLNVAL))break;continue;}
         if(n<14||memcmp(buf+6,guest,6))continue;
-        if(buf[12]!=8||(buf[13]!=6&&(buf[13]!=0||memcmp(buf,own,6))))continue;
+        uint16_t type=(uint16_t)buf[12]<<8|buf[13];
+        if(type!=0x0806 && (type!=0x0800 || memcmp(buf,own,6)) &&
+           (!ipv6 || type!=0x86dd || (memcmp(buf,own,6) && (buf[0]!=0x33 || buf[1]!=0x33))))continue;
         uint16_t len=htons(n);
         if(write_all(data_fd,&len,2)||write_all(data_fd,buf,n))break;
     }

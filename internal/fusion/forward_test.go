@@ -29,10 +29,10 @@ func TestSwitchPreservesGuestDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	packets := make(chan []byte, 8)
-	old, err := newForwarding(t.Context(), client, netip.MustParseAddr("10.10.0.2"), func(p []byte) error {
+	old, err := newForwarding(t.Context(), client, netip.MustParseAddr("10.10.0.2"), func(p []byte, _ uint16) error {
 		packets <- slices.Clone(p)
 		return nil
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

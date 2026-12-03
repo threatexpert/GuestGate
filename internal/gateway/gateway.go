@@ -25,6 +25,7 @@ import (
 	"guestgate/internal/capture"
 	"guestgate/internal/dnsrelay"
 	"guestgate/internal/filebridge"
+	"guestgate/internal/guestipv6"
 	"guestgate/internal/portmap"
 	"guestgate/internal/upstream"
 	"guestgate/internal/vmnet"
@@ -244,6 +245,7 @@ type gateway struct {
 	upBytes, downBytes atomic.Uint64
 	answeredARP        atomic.Bool
 	peerIPv4           atomic.Uint32
+	ipv6               *guestipv6.Router
 }
 
 func (g *gateway) recording() *capture.Recorder {
@@ -304,6 +306,18 @@ func (g *gateway) accept(frame []byte) error {
 		g.link.InjectInbound(header.IPv4ProtocolNumber, pkt)
 		pkt.DecRef()
 		g.upBytes.Add(uint64(size))
+	case guestipv6.EtherType:
+		if g.ipv6 == nil {
+			return nil
+		}
+		packet, err := g.ipv6.Receive(frame[14:], bytes.Equal(frame[:6], g.mac))
+		if err != nil || packet == nil || g.link == nil {
+			return err
+		}
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(packet)})
+		g.link.InjectInbound(header.IPv6ProtocolNumber, pkt)
+		pkt.DecRef()
+		g.upBytes.Add(uint64(len(packet)))
 	}
 	return nil
 }
@@ -326,7 +340,11 @@ func (g *gateway) sendPacket(pkt *stack.PacketBuffer) error {
 	b := pkt.ToBuffer()
 	defer b.Release()
 	data := b.Flatten()
-	if err := g.ethernet(data, 0x0800); err != nil {
+	kind := uint16(0x0800)
+	if header.IPVersion(data) == 6 {
+		kind = guestipv6.EtherType
+	}
+	if err := g.ethernet(data, kind); err != nil {
 		return err
 	}
 	g.downBytes.Add(uint64(len(data)))
@@ -440,7 +458,7 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 		dialer: client, ctx: child, dns: dnsrelay.New(child, client),
 	}
 	session, err := dnsrelay.StartGuestSession(child, flowrelay.Config{
-		Link: link, Outbound: h, RejectIPv6: true,
+		Link: link, Outbound: h, RejectIPv6: g.ipv6 == nil,
 		ServeTCP: h.serveTCP, ServeUDP: h.serveUDP,
 	})
 	if err != nil {
@@ -458,7 +476,7 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 	}, nil
 }
 
-func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upstream.Client, mappings *portmap.Mappings, active *atomic.Pointer[capture.Recorder], p *setupProgress, session sessionControl) (result error) {
+func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upstream.Client, mappings *portmap.Mappings, active *atomic.Pointer[capture.Recorder], p *setupProgress, session sessionControl, enableIPv6 bool) (result error) {
 	// Detach and shut down this guest's stack before waiting for vmrun or
 	// restarting DHCP. Existing VMnet peers retain their own data paths.
 	var reconnected chan error
@@ -484,6 +502,10 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 		return e
 	}
 	g := gateway{system: m.system, capture: active, activity: p.activity, guest: guest, addresses: v.scope}
+	if enableIPv6 {
+		g.ipv6 = guestipv6.New(v.Path+"\x00"+guest.String(), func() net.HardwareAddr { return g.mac },
+			func(packet []byte) error { return g.ethernet(packet, guestipv6.EtherType) })
+	}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	route, e := g.newForwarding(child, client)
@@ -506,6 +528,9 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 		return e
 	}
 	defer func() { p.cleaning("正在停止转发并释放虚拟网络端口"); m.networks.detach(v.Network, &g) }()
+	if g.ipv6 != nil {
+		defer func() { _ = g.ipv6.SetActive(false) }()
+	}
 	p.activity.add("GuestGate", "本地转发网关使用的驱动："+hub.backend)
 	p.step(openGateway, "done", "本地网关已就绪，虚拟机将使用 "+g.ip.String()+" 作为默认网关")
 	p.step(setDHCP, "active", "正在更新该网卡的 DHCP 配置")
@@ -535,11 +560,19 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	p.state.Stats.Server, p.state.Stats.DNS = client.Display(), v.dns.String()
 	sample := telemetry.Sample{At: since}
 	var probeResult chan dnsrelay.Health
+	var ipv6Probe <-chan bool
 	startProbe := func() {
 		probeResult = make(chan dnsrelay.Health, 1)
 		p.state.Stats.Probing = true
 		go func(f *forwarding, out chan<- dnsrelay.Health) { out <- f.handler.dns.Check(f.ctx, v.dns) }(route, probeResult)
 	}
+	startIPv6Probe := func() {
+		if g.ipv6 != nil && ipv6Probe == nil {
+			p.state.Stats.IPv6 = "probing"
+			ipv6Probe = dnsrelay.ProbeIPv6(route.ctx, route.client)
+		}
+	}
+	startIPv6Probe()
 	defer func() {
 		if probeResult != nil {
 			cancel()
@@ -617,12 +650,20 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 						res.Error = err.Error()
 						break
 					}
+					if g.ipv6 != nil && cmd.Action == "switch" {
+						if err := g.ipv6.SetActive(false); err != nil {
+							next.close()
+							cmd.reply(ControlResult{Error: err.Error()})
+							return err
+						}
+					}
 					if err := g.switchForwarding(route, next); err != nil {
 						next.close()
 						cmd.reply(ControlResult{Error: err.Error()})
 						return err
 					}
 					route = next
+					ipv6Probe = nil
 					if err := bindMappings(); err != nil {
 						cmd.reply(ControlResult{Error: err.Error()})
 						return err
@@ -636,6 +677,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 					p.state.Stats.Health = dnsrelay.Health{}
 					p.activity.add("上游", "已断开本虚拟机的原有连接，新连接使用 "+c.Display())
 					startProbe()
+					startIPv6Probe()
 				}
 			}
 			if cmd.Action != "connections" {
@@ -644,10 +686,21 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 			}
 			cmd.reply(res)
 		case <-session.probe:
-			if probeResult != nil || p.state.Phase != "ready" || child.Err() != nil {
+			if probeResult != nil || ipv6Probe != nil || p.state.Phase != "ready" || child.Err() != nil {
 				continue
 			}
 			startProbe()
+			startIPv6Probe()
+			p.report(p.state)
+		case ok := <-ipv6Probe:
+			ipv6Probe = nil
+			if err := g.ipv6.SetActive(ok); err != nil {
+				return err
+			}
+			p.state.Stats.IPv6 = "error"
+			if ok {
+				p.state.Stats.IPv6 = "ok"
+			}
 			p.report(p.state)
 		case health := <-probeResult:
 			probeResult = nil
@@ -679,6 +732,11 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 			linkResult = nil
 			reconnected = nil // The reconnect command has returned; no wait during shutdown.
 		case now := <-ticker.C:
+			if g.ipv6 != nil {
+				if err := g.ipv6.Refresh(now); err != nil {
+					return err
+				}
+			}
 			before := p.state
 			p.state.Stats.TCPConnections, p.state.Stats.UDPControls = route.sockets.Counts()
 			if recorder := active.Load(); recorder != nil && p.state.RecordingError == "" {

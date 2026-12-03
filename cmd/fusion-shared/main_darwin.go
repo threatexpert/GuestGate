@@ -4,7 +4,7 @@ package main
 
 #cgo LDFLAGS: -lpcap
 #include <stdlib.h>
-int gg_bridge_open(const char *,const unsigned char *,const unsigned char *);
+int gg_bridge_open(const char *,const unsigned char *,const unsigned char *,int);
 int gg_vmnet_send(unsigned char *,size_t);
 int gg_vmnet_available(unsigned char *);
 int gg_vmnet_capture(int);
@@ -28,7 +28,7 @@ import (
 )
 
 func ptr(b []byte) *C.uchar { return (*C.uchar)(unsafe.Pointer(&b[0])) }
-func serve(conn *net.UnixConn, key string, guest net.HardwareAddr, dns netip.Addr) (result error) {
+func serve(conn *net.UnixConn, key string, guest net.HardwareAddr, dns netip.Addr, ipv6 bool) (result error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return err
@@ -68,7 +68,11 @@ func serve(conn *net.UnixConn, key string, guest net.HardwareAddr, dns netip.Add
 		}
 		name := C.CString(nic.Name)
 		defer C.free(unsafe.Pointer(name))
-		if C.gg_bridge_open(name, ptr(nic.HardwareAddr), ptr(guest)) != 0 {
+		var captureIPv6 C.int
+		if ipv6 {
+			captureIPv6 = 1
+		}
+		if C.gg_bridge_open(name, ptr(nic.HardwareAddr), ptr(guest), captureIPv6) != 0 {
 			return nic, errors.New("无法打开 Fusion VMnet1 报文接口")
 		}
 		return nic, nil
@@ -142,7 +146,8 @@ func serve(conn *net.UnixConn, key string, guest net.HardwareAddr, dns netip.Add
 	}
 }
 func main() {
-	if len(os.Args) != 5 || os.Geteuid() != 0 || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(os.Args[1]) {
+	ipv6 := len(os.Args) == 6 && os.Args[5] == "ipv6"
+	if (len(os.Args) != 5 && !ipv6) || os.Geteuid() != 0 || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(os.Args[1]) {
 		os.Exit(1)
 	}
 	guest, e := net.ParseMAC(os.Args[3])
@@ -154,7 +159,7 @@ func main() {
 	if e != nil {
 		os.Exit(1)
 	}
-	if e = serve(conn, os.Args[1], guest, dns); e != nil {
+	if e = serve(conn, os.Args[1], guest, dns, ipv6); e != nil {
 		fmt.Fprintln(conn, "ERROR", e)
 		fmt.Fprintln(os.Stderr, e)
 		conn.Close()

@@ -73,6 +73,7 @@
 <label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
 <a class="capture-link" href="#fakeip-dialog" aria-haspopup="dialog" aria-controls="fakeip-dialog">原理与优缺点</a>
 </div>
+<label class="host-policy"><input type="checkbox" name="ipv6">启用 IPv6</label>
 <label class="host-policy"><input type="checkbox" name="confirmExit" checked>启动时确认出口IP</label>
 <section class="capture-config" aria-labelledby="capture-heading">
 <div class="capture-heading"><h3 id="capture-heading">解密与录制</h3><a class="capture-link" href="#capture-dialog" aria-haspopup="dialog" aria-controls="capture-dialog">证书与录制目录</a></div>
@@ -268,6 +269,7 @@ GuestGate 会继续自动检测。</p>
 <div data-check="Service"><dt>服务状态</dt><dd><b></b><small></small></dd></div>
 <div data-check="TCP"><dt>TCP 代理</dt><dd><b></b><small></small></dd></div>
 <div data-check="UDP"><dt>UDP 代理</dt><dd><b></b><small></small></dd></div>
+<div data-check="IPv6" hidden><dt>IPv6 出口</dt><dd><b></b></dd></div>
 </dl>
 <p class="check-note" role="status"></p><p class="dial-error"></p>
 </section>
