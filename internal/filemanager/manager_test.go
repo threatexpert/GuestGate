@@ -194,11 +194,19 @@ func TestDownloadIsOnlyFixedAttachments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: method})
+		reader := bufio.NewReader(c)
+		r, err := http.ReadResponse(reader, &http.Request{Method: method})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { r.Body.Close() })
+		// A bodyless response is readable before the server releases its
+		// connection slot. Wait for its close before making another request.
+		if method == http.MethodHead || r.ContentLength == 0 {
+			if _, err := reader.ReadByte(); err != io.EOF {
+				t.Fatalf("%s %s: expected connection close after %d, got %v", method, path, r.StatusCode, err)
+			}
+		}
 		return c, r
 	}
 	for _, address := range []string{s.DownloadAddress, s.PythonDownloadAddress} {
@@ -219,19 +227,17 @@ func TestDownloadIsOnlyFixedAttachments(t *testing.T) {
 	if _, other := fetch(s.PythonDownloadAddress, "GET", "/"); other.StatusCode != 409 {
 		t.Fatal("competing attachment GET succeeded")
 	}
+	m.mu.Lock()
+	pending := m.downloading
+	m.mu.Unlock()
+	if pending == nil {
+		t.Fatal("first GET did not reserve the download")
+	}
 	first.Close()
-	deadline := time.Now().Add(time.Second)
-	for {
-		m.mu.Lock()
-		active := m.downloading != nil
-		m.mu.Unlock()
-		if !active {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("failed GET did not release reservation")
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-pending.settled:
+	case <-time.After(time.Second):
+		t.Fatal("failed GET did not release reservation")
 	}
 	idle := dialTest(t, m, s.DownloadAddress)
 	c, r := fetch(s.PythonDownloadAddress, "GET", "/")
