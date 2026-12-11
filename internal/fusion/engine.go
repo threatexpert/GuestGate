@@ -6,16 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"guestgate/internal/traffic"
 	"io"
 	"net"
 	"net/netip"
 	"sync"
 	"time"
 
-	"guestgate/internal/fakeip"
 	"guestgate/internal/filebridge"
 	"guestgate/internal/guestipv6"
 	"guestgate/internal/portmap"
+	"guestgate/internal/routing"
 	"guestgate/internal/settings"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
@@ -26,6 +27,7 @@ import (
 )
 
 type Config struct {
+	RouteRules                                                    string
 	PortMappings                                                  string
 	VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string
 	FakeIP                                                        bool
@@ -33,6 +35,7 @@ type Config struct {
 }
 
 type frameWire struct {
+	traffic *traffic.Meter
 	io.ReadWriteCloser
 	mu sync.Mutex
 }
@@ -44,6 +47,9 @@ func (w *frameWire) send(frame []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, err := io.Copy(w.ReadWriteCloser, bytes.NewReader(msg))
+	if err == nil && len(frame) >= 14 {
+		w.traffic.Observe(binary.BigEndian.Uint16(frame[12:14]), frame[14:], false)
+	}
 	return err
 }
 
@@ -103,6 +109,10 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	if err != nil {
 		return err
 	}
+	rules, err := routing.Parse(cfg.RouteRules)
+	if err != nil {
+		return err
+	}
 	if cfg.DNS == "" {
 		cfg.DNS = settings.DefaultDNS
 	}
@@ -144,12 +154,13 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		guestIP = netip.AddrFrom4(base)
 	}
 
-	client.FakeIPs, err = fakeip.New(cfg.FakeIP, prefix, dns)
+	err = client.ConfigureRouting(rules, cfg.FakeIP, prefix, dns)
 	if err != nil {
 		return err
 	}
 	s := segment{cmac, gmac, guestIP, gw, dns, prefix}
-	w := &frameWire{ReadWriteCloser: wire}
+	client.Traffic = new(traffic.Meter)
+	w := &frameWire{ReadWriteCloser: wire, traffic: client.Traffic}
 	stopIO := context.AfterFunc(ctx, func() { wire.Close() })
 	defer func() { stopIO(); wire.Close() }()
 	live := &liveRoute{emit: emit, stats: telemetry.SessionStats{Server: client.Display(), DNS: dns.String()}, sample: telemetry.Sample{At: time.Now()}}
@@ -275,8 +286,12 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		case f = <-frames:
 		}
 		if !bytes.Equal(f[6:12], s.clientMAC) {
+			if bytes.Equal(f[:6], s.clientMAC) && !bytes.Equal(f[6:12], s.gatewayMAC) {
+				w.traffic.Observe(binary.BigEndian.Uint16(f[12:14]), f[14:], false)
+			}
 			continue
 		}
+		w.traffic.Observe(binary.BigEndian.Uint16(f[12:14]), f[14:], true)
 		switch binary.BigEndian.Uint16(f[12:14]) {
 		case 0x0806:
 			if reply := s.arp(f[14:]); reply != nil {

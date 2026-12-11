@@ -14,6 +14,21 @@ func (a *App) SavePortMappings(vm, id string, prefs profiles.Preferences) error 
 	if _, err := portmap.Parse(prefs.PortMappings); err != nil {
 		return err
 	}
+	return a.saveLivePreferences(vm, id, prefs, func(p profiles.Preferences) error {
+		return a.updatePortMappings(vm, id, p.PortMappings)
+	})
+}
+
+func (a *App) SaveRoutingRules(vm, id string, prefs profiles.Preferences) error {
+	if err := prefs.ValidateRoutes(); err != nil {
+		return err
+	}
+	return a.saveLivePreferences(vm, id, prefs, func(p profiles.Preferences) error {
+		return a.updateRoutingRules(vm, id, p.RouteRules)
+	})
+}
+
+func (a *App) saveLivePreferences(vm, id string, prefs profiles.Preferences, apply func(profiles.Preferences) error) error {
 	if id == "" {
 		return a.SavePreferences(vm, prefs)
 	}
@@ -21,16 +36,15 @@ func (a *App) SavePortMappings(vm, id string, prefs profiles.Preferences) error 
 	if err != nil {
 		return err
 	}
-	if err := a.updatePortMappings(vm, id, prefs.PortMappings); err != nil {
+	if err := apply(prefs); err != nil {
 		return err
 	}
 	if err := a.SavePreferences(vm, prefs); err != nil {
-		var old string
-		if previous != nil {
-			old = previous.PortMappings
+		if previous == nil {
+			previous = &profiles.Preferences{}
 		}
-		if restore := a.updatePortMappings(vm, id, old); restore != nil {
-			return fmt.Errorf("%w · 恢复原端口映射失败：%w", err, restore)
+		if restore := apply(*previous); restore != nil {
+			return fmt.Errorf("%w · 恢复原会话配置失败：%w", err, restore)
 		}
 		return err
 	}

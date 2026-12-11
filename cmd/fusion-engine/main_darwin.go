@@ -82,7 +82,7 @@ func run() error {
 	if err = unix.Dup2(2, 1); err != nil {
 		return err
 	}
-	r := bufio.NewReaderSize(os.Stdin, 16384)
+	r := bufio.NewReaderSize(os.Stdin, 96*1024)
 	line, err := r.ReadSlice('\n')
 	if err != nil {
 		return errors.New("未收到会话配置")

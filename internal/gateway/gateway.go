@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"guestgate/internal/telemetry"
+	"guestgate/internal/traffic"
 	"net"
 	"net/netip"
 	"net/rpc"
@@ -27,6 +28,7 @@ import (
 	"guestgate/internal/filebridge"
 	"guestgate/internal/guestipv6"
 	"guestgate/internal/portmap"
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 	"guestgate/internal/vmnet"
 )
@@ -107,10 +109,11 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 		}
 		return nil, errors.New("虚拟网关未开放此端口")
 	}
-	if peer.Port() == 53 && h.dialer.FakeIPs != nil && !h.dialer.FakeIPs.Contains(peer.Addr()) {
-		return h.dns.OpenTCP(h.ctx, peer), nil
+	routes := h.dialer.Routes()
+	if peer.Port() == 53 && !routes.FakeIPs.Contains(peer.Addr()) {
+		return h.dns.OpenTCP(h.ctx, peer)
 	}
-	destination, err := h.dialer.FakeIPs.Target(peer)
+	destination, err := routes.FakeIPs.Target(peer)
 	if err != nil {
 		return nil, err
 	}
@@ -121,12 +124,16 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 	if err != nil {
 		detail := destination + " · " + err.Error()
 		h.activity.add("错误", "TCP "+detail)
-		if problem := localTCPDialProblem(err); problem != "" {
+		if problem := localTCPDialProblem(err); problem != "" && h.dialer.Routes().Target(destination) == routing.Proxy {
 			h.localTCPError.Store(&problem)
 		}
 		h.gateway.recording().Failed(destination, false, err)
 	} else {
-		h.activity.add("TCP", destination+" · 上游代理已连接")
+		if h.dialer.Routes().Target(destination) == routing.Direct {
+			h.activity.add("TCP", destination+" · 宿主机已直连")
+		} else {
+			h.activity.add("TCP", destination+" · 上游代理已连接")
+		}
 		h.localTCPError.Store(nil)
 	}
 	return conn, err
@@ -188,7 +195,7 @@ func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, re
 	}()
 	id := guest.ID()
 	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	dst, _ := h.dialer.FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
+	dst, _ := h.dialer.Routes().FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
 	err := recorder.Relay(ctx, guest, remote, dst, "http://"+h.gateway.ip.String()+recorder.CRLPath())
 	if err != nil && ctx.Err() == nil {
 		h.activity.add("录制", dst+" · "+err.Error())
@@ -202,7 +209,7 @@ func (h *gatewayHandler) serveUDP(ctx context.Context, c adapter.UDPConn, out fl
 	if !ok || h.isGateway(ip.Unmap()) {
 		return nil
 	}
-	if id.LocalPort != 53 || h.dialer.FakeIPs.Contains(ip) {
+	if id.LocalPort != 53 || h.dialer.Routes().FakeIPs.Contains(ip) {
 		return flowrelay.ForwardUDP(ctx, c, out)
 	}
 	h.serveDNS(ctx, c, netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
@@ -234,6 +241,7 @@ func (h *gatewayHandler) serveDNS(flowCtx context.Context, c adapter.UDPConn, ta
 }
 
 type gateway struct {
+	traffic            *traffic.Meter
 	system             *rpc.Client
 	capture            *atomic.Pointer[capture.Recorder]
 	activity           *activityBatch
@@ -261,7 +269,11 @@ func (g *gateway) ethernet(data []byte, protocol uint16) error {
 	copy(frame[6:], g.mac)
 	binary.BigEndian.PutUint16(frame[12:], protocol)
 	copy(frame[14:], data)
-	return g.hub.write(frame)
+	if err := g.hub.write(frame); err != nil {
+		return err
+	}
+	g.traffic.Observe(protocol, data, false)
+	return nil
 }
 
 // networkHub has already matched the Ethernet source to this VM's MAC.
@@ -271,6 +283,7 @@ func (g *gateway) observePeer(raw []byte) {
 	}
 }
 func (g *gateway) accept(frame []byte) error {
+	g.traffic.Observe(binary.BigEndian.Uint16(frame[12:14]), frame[14:], true)
 	switch binary.BigEndian.Uint16(frame[12:14]) {
 	case 0x0806:
 		if len(frame) < 42 || !bytes.Equal(frame[14:22], []byte{0, 1, 8, 0, 6, 4, 0, 1}) || !bytes.Equal(frame[38:42], g.ip.AsSlice()) {
@@ -434,7 +447,7 @@ func (g *gateway) status(lease netip.Addr, linkErr error) string {
 }
 
 func (h *gatewayHandler) DialUDP(ctx context.Context, _, peer netip.AddrPort) (net.PacketConn, error) {
-	dst, err := h.dialer.FakeIPs.Target(peer)
+	dst, err := h.dialer.Routes().FakeIPs.Target(peer)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +514,8 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	if e != nil {
 		return e
 	}
-	g := gateway{system: m.system, capture: active, activity: p.activity, guest: guest, addresses: v.scope}
+	client.Traffic = new(traffic.Meter)
+	g := gateway{traffic: client.Traffic, system: m.system, capture: active, activity: p.activity, guest: guest, addresses: v.scope}
 	if enableIPv6 {
 		g.ipv6 = guestipv6.New(v.Path+"\x00"+guest.String(), func() net.HardwareAddr { return g.mac },
 			func(packet []byte) error { return g.ethernet(packet, guestipv6.EtherType) })
@@ -615,10 +629,20 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 						cmd.reply(ControlResult{File: &r})
 					})
 					continue
+				case "routing-rules":
+					if err := route.client.UpdateRoutingRules(cmd.RouteRules); err != nil {
+						res.Error = err.Error()
+					}
 				case "port-mappings":
 					if err := mappings.Update(child, cmd.PortMappings, route.handler.session, g.ip, peerAddress()); err != nil {
 						res.Error = err.Error()
 					}
+				case "traffic":
+					go func(command liveCommand) {
+						page := g.traffic.Page(command.TrafficQuery)
+						command.reply(ControlResult{Traffic: &page})
+					}(cmd)
+					continue
 				case "connections":
 					page := route.sockets.Page(cmd.Offset, cmd.Query, cmd.Kind)
 					res.Page = &page
@@ -644,7 +668,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 						res.Error = err.Error()
 						break
 					}
-					c.FakeIPs = route.client.FakeIPs
+					c.InheritRoutes(route.client)
 					next, err := g.newForwarding(child, c)
 					if err != nil {
 						res.Error = err.Error()

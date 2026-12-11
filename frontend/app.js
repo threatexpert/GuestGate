@@ -35,6 +35,7 @@ function displayPath(path = "") {
 }
 
 const setText = i18n.setText;
+const routingRules = createRoutingRulesDialog();
 function setRawText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
@@ -72,7 +73,7 @@ function paintForm(fill = false) {
   const needsREST = !networkNotice && (isolated ? vm.RESTConfigured && !vm.IsOwnNetwork : vm.NeedsRESTPassword);
   const problem = vm.Reason || (!isolated && vm.SharedReason);
   const isolatedNetwork = state?.Running && state.IsolatedNetwork || (vm.IsOwnNetwork && vm.CurrentNetwork);
-  setText(el("network"), isolated ? (isolatedNetwork ? "专用隔离网络 · "+isolatedNetwork : "启用时将网卡从 "+vm.CurrentNetwork+" 切换到专用隔离网络，上网必须通过代理。") : switching
+  setText(el("network"), isolated ? (isolatedNetwork ? "专用隔离网络 · "+isolatedNetwork : "启用时将网卡从 "+vm.CurrentNetwork+" 切换到专用隔离网络，对外流量由网关转发。") : switching
     ? "启用时将网卡从 " + vm.CurrentNetwork + " 切换到共享仅主机网络（VMnet1）。"
     : "共享仅主机网络 · " + vm.Network + (vm.MAC ? "　 网卡 " + vm.MAC : ""));
   if (fill) {
@@ -87,6 +88,7 @@ function paintForm(fill = false) {
   }
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
   for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  routingRules.sync();
   syncPortMappings(row, state);
   el("capture-help").hidden=!row.prefs.RecordTraffic;
   el("switch-note").hidden = !!state?.Running;
@@ -108,7 +110,7 @@ let activePage = "vm-page";
 function showPage(id) {
   const changed = activePage !== id;
   activePage = id;
-  for (const page of ["vm-page", "global-settings", "about-page"]) el(page).hidden = page !== id;
+  for (const page of ["vm-page", "traffic-page", "global-settings", "about-page"]) el(page).hidden = page !== id;
   for (const button of document.querySelectorAll(".sidebar-pages button")) {
     if (button.getAttribute("aria-controls") === id) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -123,6 +125,7 @@ el("open-about").onclick = () => showPage("about-page");
 
 function choose(key) {
   if (selected !== key && el("port-map-dialog").open) el("port-map-dialog").close();
+  if (selected !== key && el("routing-rules-dialog").open) el("routing-rules-dialog").close();
   proxyEditor.set("");
   selected = key;
   for (const [k,r] of machines) r.tile.setAttribute("aria-pressed",String(activePage === "vm-page" && k === key));
@@ -531,6 +534,7 @@ for (const link of document.querySelectorAll('a[aria-haspopup="dialog"]')) {
   link.onclick=event=>{
     event.preventDefault();
     if (link.getAttribute("aria-controls") === "capture-dialog") { showCaptureSettings(); return; }
+    if (link.getAttribute("aria-controls") === "routing-rules-dialog") { routingRules.open(selected); return; }
     if (link.getAttribute("aria-controls") === "port-map-dialog") { openPortMappings(selected); return; }
     el(link.getAttribute("aria-controls")).showModal();
   };

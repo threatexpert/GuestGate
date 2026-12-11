@@ -54,6 +54,9 @@ func Load(vm string) (*Preferences, error) {
 }
 
 func Save(vm string, p Preferences) error {
+	if err := p.ValidateRoutes(); err != nil {
+		return err
+	}
 	path, err := preferencePath(vm)
 	if err != nil {
 		return err

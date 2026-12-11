@@ -15,6 +15,7 @@ import (
 
 	"github.com/threatexpert/flowrelay/socks5"
 
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 )
 
@@ -94,11 +95,45 @@ func (r *Relay) run() {
 func (r *Relay) Done() <-chan struct{} { return r.done }
 
 func (r *Relay) Exchange(ctx context.Context, target netip.AddrPort, query []byte) ([]byte, error) {
+	reply, err := r.exchange(ctx, target, query)
+	if err == nil {
+		r.upstream.Traffic.DNS(reply)
+	}
+	return reply, err
+}
+
+func (r *Relay) exchange(ctx context.Context, target netip.AddrPort, query []byte) ([]byte, error) {
 	if len(query) < 12 || len(query) > 65535 {
 		return nil, errors.New("invalid DNS message length")
 	}
-	if reply, ok := r.upstream.FakeIPs.Answer(query); ok {
+	routes := r.upstream.Routes()
+	action := routes.Target(target.String())
+	if action == routing.Block {
+		return nil, routing.ErrBlocked
+	}
+	if reply, ok := routes.FakeIPs.Answer(ctx, query, false); ok {
 		return reply, nil
+	}
+	if action == routing.Direct {
+		conn, err := r.upstream.DialGuestPacket(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
+		if _, err := conn.WriteTo(query, net.UDPAddrFromAddrPort(target)); err != nil {
+			return nil, err
+		}
+		reply := make([]byte, 65535)
+		n, _, err := conn.ReadFrom(reply)
+		if err != nil {
+			return nil, err
+		}
+		if n < 12 || reply[2]&0x80 == 0 || !bytes.Equal(reply[:2], query[:2]) {
+			return nil, errors.New("invalid UDP DNS response")
+		}
+		return reply[:n], nil
 	}
 	r.mu.Lock()
 	a := r.verified

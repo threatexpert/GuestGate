@@ -5,6 +5,7 @@ import (
 	"errors"
 	"guestgate/internal/filebridge"
 	"guestgate/internal/fusion"
+	"guestgate/internal/traffic"
 	"guestgate/internal/upstream"
 )
 
@@ -62,6 +63,10 @@ func (a *App) ProbeUpstream(vm string) error {
 	_, err := a.fusionCommand(vm, id, fusion.Command{Action: "probe"})
 	return err
 }
+func (a *App) TrafficAnalysis(vm, id string, q traffic.Query) (*traffic.Page, error) {
+	r, err := a.fusionCommand(vm, id, fusion.Command{Action: "traffic", TrafficQuery: q})
+	return r.Traffic, err
+}
 func (a *App) Connections(vm, id string, offset int, query, kind string) (*upstream.ConnectionPage, error) {
 	r, err := a.fusionCommand(vm, id, fusion.Command{Action: "connections", Offset: offset, Query: query, Kind: kind})
 	return r.Page, err
@@ -105,6 +110,11 @@ func (a *App) SwitchUpstream(vm, id, raw string, verify bool) (bool, error) {
 
 func (a *App) updatePortMappings(vm, id, raw string) error {
 	_, err := a.fusionCommand(vm, id, fusion.Command{Action: "port-mappings", PortMappings: raw})
+	return err
+}
+
+func (a *App) updateRoutingRules(vm, id, raw string) error {
+	_, err := a.fusionCommand(vm, id, fusion.Command{Action: "routing-rules", RouteRules: raw})
 	return err
 }
 

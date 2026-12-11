@@ -41,7 +41,7 @@ type GuestTCP struct {
 
 func (c *Client) DialGuestTCP(ctx context.Context, target, source string) (net.Conn, error) {
 	flow := &guestFlow{source: source}
-	conn, err := c.DialContext(context.WithValue(ctx, guestKey{}, flow), "tcp", target)
+	conn, err := c.DialGuestStream(context.WithValue(ctx, guestKey{}, flow), target, c.Routes())
 	if err != nil {
 		return nil, err
 	}
@@ -78,12 +78,13 @@ func WithPurpose(ctx context.Context, kind, target string) context.Context {
 }
 
 type Connections struct {
-	mu       sync.Mutex
-	closed   bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	active   map[*observedConn]ConnectionInfo
-	controls int
+	mu        sync.Mutex
+	closed    bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	active    map[*observedConn]ConnectionInfo
+	controls  int
+	directUDP int
 }
 type observedConn struct {
 	net.Conn
@@ -102,6 +103,9 @@ func (c *observedConn) Close() error {
 			if info.Kind == UDPControl || info.Kind == DNSControl {
 				c.owner.controls--
 			}
+			if info.Kind == "UDP 直连" {
+				c.owner.directUDP--
+			}
 			delete(c.owner.active, c)
 		}
 		packet := c.datagram
@@ -112,7 +116,12 @@ func (c *observedConn) Close() error {
 	})
 	return err
 }
-func (c *observedConn) CloseWrite() error { return c.Conn.(*net.TCPConn).CloseWrite() }
+func (c *observedConn) CloseWrite() error {
+	if conn, ok := c.Conn.(*net.TCPConn); ok {
+		return conn.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
 
 const UDPControl = "UDP 控制"
 const DNSControl = "DNS UDP 控制"
@@ -139,12 +148,15 @@ func (r *Connections) register(conn net.Conn, label purpose, guest *guestFlow) (
 	if label.kind == UDPControl || label.kind == DNSControl {
 		r.controls++
 	}
+	if label.kind == "UDP 直连" {
+		r.directUDP++
+	}
 	return c, nil
 }
 func (r *Connections) Counts() (int, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.active), r.controls
+	return len(r.active) - r.directUDP, r.controls
 }
 func (r *Connections) Page(offset int, query, kind string) ConnectionPage {
 	query = strings.ToLower(strings.TrimSpace(query))

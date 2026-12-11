@@ -9,22 +9,24 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"guestgate/internal/traffic"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
-
-	"guestgate/internal/fakeip"
 
 	"github.com/threatexpert/gonc/v2/secure"
 	"golang.org/x/net/proxy"
 )
 
 type Client struct {
-	FakeIPs        *fakeip.Table
+	Traffic        *traffic.Meter
+	routes         atomic.Pointer[GuestRoutes]
 	Scheme, Server string
 	auth           *proxy.Auth
 	transport      controlDialer
@@ -80,7 +82,8 @@ func Parse(raw string) (*Client, error) {
 
 // Rebuild the SOCKS dialer around a fresh socket registry without rereading a PSK file.
 func (c *Client) FreshTransport() (*Client, error) {
-	next := &Client{FakeIPs: c.FakeIPs, Server: c.Server, Scheme: c.Scheme, auth: c.auth, transport: controlDialer{tls: c.transport.tls}}
+	next := &Client{Server: c.Server, Scheme: c.Scheme, auth: c.auth, transport: controlDialer{tls: c.transport.tls}}
+	next.InheritRoutes(c)
 	if c.Scheme != "http" {
 		d, err := proxy.SOCKS5("tcp", next.Server, next.auth, &next.transport)
 		if err != nil {
@@ -92,6 +95,7 @@ func (c *Client) FreshTransport() (*Client, error) {
 }
 
 type controlDialer struct {
+	control     func(string, string, syscall.RawConn) error
 	tls         *tls.Config
 	connections *Connections
 }
@@ -100,7 +104,7 @@ func (d *controlDialer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 func (d *controlDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 6 * time.Second}
+	dialer := &net.Dialer{Timeout: 6 * time.Second, Control: d.control}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if d.connections != nil {

@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -48,6 +50,11 @@ func (h *networkHub) run(ctx context.Context) {
 		}
 		h.mu.RLock()
 		g := h.guests[string(frame[6:12])]
+		// Frames from a LAN peer can reach a guest without traversing the proxy.
+		// Gateway-generated frames were counted after a successful write.
+		if dst := h.guests[string(frame[:6])]; dst != nil && dst != g && !bytes.Equal(frame[6:12], dst.mac) {
+			dst.traffic.Observe(binary.BigEndian.Uint16(frame[12:14]), frame[14:], false)
+		}
 		if g != nil {
 			err = g.accept(frame)
 		}

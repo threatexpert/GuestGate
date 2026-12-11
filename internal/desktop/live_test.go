@@ -70,6 +70,39 @@ func TestLifecycleReadsWorkerStateDuringPipeWrite(t *testing.T) {
 	}
 }
 
+func TestSaveLiveRoutingRules(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	vm := filepath.Join(t.TempDir(), "guest.vmx")
+	a := &App{states: map[string]gateway.VMState{strings.ToLower(vm): {Running: true, Phase: "ready", SessionID: "current"}}}
+	const raw = "DIRECT host.example:443"
+	writes := 0
+	a.pipe = &lifecyclePipe{func(b []byte) (int, error) {
+		var cmd gateway.WorkerCommand
+		if err := json.Unmarshal(b, &cmd); err != nil {
+			return 0, err
+		}
+		if cmd.Action != "routing-rules" || cmd.SessionID != "current" || cmd.VM != vm || cmd.RouteRules != raw {
+			t.Fatalf("unexpected routing command: %+v", cmd)
+		}
+		writes++
+		a.replies[cmd.RequestID] <- gateway.ControlResult{}
+		return len(b), nil
+	}}
+	if err := a.SaveRoutingRules(vm, "current", profiles.Preferences{RouteRules: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveRoutingRules(vm, "replaced", profiles.Preferences{}); err == nil {
+		t.Fatal("accepted stale session")
+	}
+	if err := a.SaveRoutingRules(vm, "current", profiles.Preferences{RouteRules: "invalid"}); err == nil {
+		t.Fatal("accepted invalid rules")
+	}
+	got, err := a.LoadPreferences(vm)
+	if err != nil || got == nil || got.RouteRules != raw || writes != 1 {
+		t.Fatal(got, err, writes)
+	}
+}
+
 func TestSessionRecordingDirectoryAfterStop(t *testing.T) {
 	root := t.TempDir()
 	latest := filepath.Join(root, "recording-2")

@@ -6,13 +6,14 @@ final class FusionSession {
     private var stopping = false
     private var child: Process?
     private var control: FileHandle?
-    private let vm, proxy, dns, portMappings: String
+    private let vm, proxy, dns, portMappings, routeRules: String
     private let shared, fakeIP, enableIPv6: Bool
     let report: (Int, String, String) -> Void
-    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,enableIPv6:Bool,portMappings:String,report:@escaping(Int,String,String)->Void) {
+    init(vm:String,proxy:String,dns:String,shared:Bool,fakeIP:Bool,enableIPv6:Bool,portMappings:String,routeRules:String,report:@escaping(Int,String,String)->Void) {
         self.fakeIP=fakeIP
         self.enableIPv6=enableIPv6
         self.portMappings=portMappings
+        self.routeRules=routeRules
         self.shared=shared;self.vm=vm;self.proxy=proxy;self.dns=dns;self.report=report
     }
     func command(_ frame: Data) throws {
@@ -123,7 +124,7 @@ final class FusionSession {
         }
         try engineChannel.close()
         try wire.close()
-        var cfg: [String:Any]=["PortMappings":portMappings,"FakeIP":fakeIP,"EnableIPv6":enableIPv6,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
+        var cfg: [String:Any]=["RouteRules":routeRules,"PortMappings":portMappings,"FakeIP":fakeIP,"EnableIPv6":enableIPv6,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)
         try channel.write(contentsOf: json)

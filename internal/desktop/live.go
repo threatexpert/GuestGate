@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"guestgate/internal/traffic"
 	"strings"
 
 	"guestgate/internal/filebridge"
@@ -53,6 +54,10 @@ func (a *App) liveCommandContext(ctx context.Context, cmd gateway.WorkerCommand)
 	case <-done:
 		return gateway.ControlResult{}, errors.New("网关进程已退出")
 	}
+}
+func (a *App) TrafficAnalysis(vm, id string, q traffic.Query) (*traffic.Page, error) {
+	r, err := a.liveCommand(gateway.WorkerCommand{Action: "traffic", SessionID: id, Config: gateway.Config{VM: vm}, TrafficQuery: q})
+	return r.Traffic, err
 }
 func (a *App) Connections(vm, session string, offset int, query, kind string) (*upstream.ConnectionPage, error) {
 	res, err := a.liveCommand(gateway.WorkerCommand{Action: "connections", SessionID: session, Offset: offset, Query: query, Kind: kind, Config: gateway.Config{VM: vm}})
@@ -104,6 +109,11 @@ func (a *App) SwitchUpstream(vm, session, raw string, verify bool) (bool, error)
 
 func (a *App) updatePortMappings(vm, id, raw string) error {
 	_, err := a.liveCommand(gateway.WorkerCommand{Action: "port-mappings", SessionID: id, Config: gateway.Config{VM: vm, PortMappings: raw}})
+	return err
+}
+
+func (a *App) updateRoutingRules(vm, id, raw string) error {
+	_, err := a.liveCommand(gateway.WorkerCommand{Action: "routing-rules", SessionID: id, Config: gateway.Config{VM: vm, RouteRules: raw}})
 	return err
 }
 

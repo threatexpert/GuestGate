@@ -16,7 +16,7 @@ function initRouteDialog() {
     setText(el("route-title"), change ? "切换上游代理" : "断开这台虚拟机的全部连接");
     setRawText(el("route-machine"), row.vm.Name + " · " + displayPath(row.vm.Path));
     setText(el("route-impact"), change
-      ? "确认后断开当前 TCP 和 UDP 会话，新连接全部使用新上游。核对期间仍使用原上游；跳过核对将直接切换。"
+      ? "确认后断开当前 TCP 和 UDP 会话，新连接按当前虚拟机的分流规则处理，代理流量使用新上游。核对期间仍使用原上游；跳过核对将直接切换。"
       : "将断开这台虚拟机的所有连接（含筛选范围外的连接及 SOCKS5 的 UDP 控制连接）。虚拟机网关继续运行，应用可通过当前上游重新连接。");
     setText(el("route-error"), "");
     setText(apply, change ? "继续切换" : "断开全部连接");
@@ -75,6 +75,8 @@ function bindSessionControls(card,key) {
     }
   };
   node(".switch-upstream").onclick = () => openRouteDialog(machines.get(key),states[key],true);
+  node(".open-traffic").onclick = () => openTrafficAnalysis(key);
+  node(".open-rules").onclick = () => routingRules.open(key);
   node(".open-mappings").onclick = () => openPortMappings(key);
   node(".open-files").onclick = () => openFileManager(key);
   node(".open-connections").onclick = () => showConnectionList(key);
@@ -110,6 +112,8 @@ function paintSessionControls(card,state) {
     setText(card.querySelector(".live-note"),"");
   }
   const ready = state.Running && state.Phase === "ready";
+  card.querySelector(".open-traffic").hidden = !ready;
+  card.querySelector(".open-rules").hidden = !ready;
   card.querySelector(".open-mappings").hidden = !ready;
   card.querySelector(".open-files").hidden = !ready || !state.IsolatedNetwork;
   const directory = state.RecordingDirectory || "";

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"guestgate/internal/traffic"
 	"io"
 	"net/rpc"
 	"os"
@@ -17,9 +18,9 @@ import (
 	"golang.org/x/sys/windows"
 
 	"guestgate/internal/capture"
-	"guestgate/internal/fakeip"
 	"guestgate/internal/filebridge"
 	"guestgate/internal/portmap"
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 )
 
@@ -42,6 +43,7 @@ type manager struct {
 }
 
 type WorkerCommand struct {
+	TrafficQuery traffic.Query
 	File         *filebridge.Command `json:",omitempty"`
 	ApproveCA    bool
 	Action       string
@@ -53,6 +55,7 @@ type WorkerCommand struct {
 	Config
 }
 type ControlResult struct {
+	Traffic     *traffic.Page      `json:",omitempty"`
 	File        *filebridge.Result `json:",omitempty"`
 	Certificate capture.PublicCertificate
 	Error       string
@@ -283,7 +286,7 @@ func (m *manager) prepare(ctx context.Context, cfg Config, p *setupProgress) (VM
 				_, disconnectErr := v.vmCommand("disconnectNamedDevice", v.Path, v.device)
 				return v, "", errors.Join(err, disconnectErr)
 			}
-			p.step(selectNetwork, "done", "已接入隔离网络（"+strings.Replace(v.Network, "vmnet", "VMnet", 1)+"）。虚拟机已断开与宿主机的直连，对外连接经上游代理。")
+			p.step(selectNetwork, "done", "已接入隔离网络（"+strings.Replace(v.Network, "vmnet", "VMnet", 1)+"）。虚拟机已断开与宿主机的直连，对外连接由网关转发。")
 			p.state.IsolatedNetwork = v.Network
 		} else if v.NeedsSwitch {
 			p.step(selectNetwork, "active", "正在将虚拟机网卡切换到共享仅主机网络（VMnet1）。")
@@ -307,6 +310,10 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 		return err
 	}
 	mappings, err := portmap.Parse(cfg.PortMappings)
+	if err != nil {
+		return err
+	}
+	rules, err := routing.Parse(cfg.RouteRules)
 	if err != nil {
 		return err
 	}
@@ -338,7 +345,7 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
-	client.FakeIPs, err = fakeip.New(cfg.FakeIP, v.subnet, v.dns)
+	err = client.ConfigureRouting(rules, cfg.FakeIP, v.subnet, v.dns)
 	if err != nil {
 		return err
 	}
@@ -460,7 +467,7 @@ func serveManager(in io.Reader, out io.Writer, elevated bool, authorize func() (
 			output.Lock()
 			_ = writeWorkerEvent(out, WorkerEvent{RequestID: cmd.RequestID, Reply: &r})
 			output.Unlock()
-		case "file-manager", "port-mappings", "connections", "disconnect-one", "disconnect", "switch", "record":
+		case "traffic", "file-manager", "routing-rules", "port-mappings", "connections", "disconnect-one", "disconnect", "switch", "record":
 			command := cmd
 			reply := func(res ControlResult) {
 				output.Lock()

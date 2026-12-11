@@ -250,6 +250,7 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 		cfg.FakeIP = pref.FakeIP
 		cfg.EnableIPv6 = pref.EnableIPv6
 		cfg.PortMappings = pref.PortMappings
+		cfg.RouteRules = pref.RouteRules
 		cfg.RecordTraffic = pref.RecordTraffic
 		cfg.RecordingRoot = pref.RecordingRoot
 	}

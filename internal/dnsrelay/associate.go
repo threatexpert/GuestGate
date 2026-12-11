@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/proxy"
 
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 )
 
@@ -24,14 +25,18 @@ func exchangeTCPDNS(ctx context.Context, dialer proxy.ContextDialer, target stri
 }
 
 // OpenTCP serves DNS-over-TCP from the guest on a session-owned stream.
-// Unhandled questions still use the requested resolver through the proxy.
-func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) net.Conn {
+// Unhandled questions use the route configured for the requested resolver.
+func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+	if r.upstream.Routes().Target(target.String()) == routing.Block {
+		return nil, routing.ErrBlocked
+	}
 	guest, local := net.Pipe()
 	go func() {
 		defer local.Close()
 		stop := context.AfterFunc(ctx, func() { local.Close() })
 		defer stop()
 		var remote net.Conn
+		var remoteAction routing.Action
 		defer func() {
 			if remote != nil {
 				remote.Close()
@@ -43,16 +48,26 @@ func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) net.Conn {
 			if err != nil {
 				return
 			}
-			if reply, ok := r.upstream.FakeIPs.Answer(frame[2:]); ok {
+			routes := r.upstream.Routes()
+			action := routes.Target(target.String())
+			if action == routing.Block {
+				return
+			}
+			if reply, ok := routes.FakeIPs.Answer(ctx, frame[2:], true); ok {
 				answer := binary.BigEndian.AppendUint16(nil, uint16(len(reply)))
 				local.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				r.upstream.Traffic.DNS(reply)
 				if _, err = local.Write(append(answer, reply...)); err != nil {
 					return
 				}
 				continue
 			}
+			if remote != nil && action != remoteAction {
+				return
+			}
 			if remote == nil {
-				remote, err = r.upstream.DialContext(upstream.WithPurpose(ctx, "DNS TCP", target.String()), "tcp", target.String())
+				remoteAction = action
+				remote, err = r.upstream.DialGuestStream(upstream.WithPurpose(ctx, "DNS TCP", target.String()), target.String(), routes)
 				if err != nil {
 					return
 				}
@@ -67,6 +82,7 @@ func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) net.Conn {
 						}
 						local.SetReadDeadline(time.Now().Add(30 * time.Second))
 						local.SetWriteDeadline(time.Now().Add(30 * time.Second))
+						r.upstream.Traffic.DNS(answer[2:])
 						if _, err = local.Write(answer); err != nil {
 							return
 						}
@@ -79,7 +95,7 @@ func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) net.Conn {
 			}
 		}
 	}()
-	return guest
+	return guest, nil
 }
 
 func readDNSFrame(r io.Reader) ([]byte, error) {

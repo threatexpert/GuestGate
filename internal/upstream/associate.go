@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"guestgate/internal/routing"
+
 	"github.com/threatexpert/flowrelay/socks5"
 	"github.com/threatexpert/gonc/v2/secure"
 	"golang.org/x/net/proxy"
@@ -207,12 +209,23 @@ func (p *Client) DialPacket(ctx context.Context) (net.PacketConn, error) {
 }
 
 func (p *Client) DialGuestPacket(ctx context.Context, peer netip.AddrPort) (net.PacketConn, error) {
-	if !p.FakeIPs.Contains(peer.Addr()) {
-		return p.DialPacket(ctx)
-	}
-	target, err := p.FakeIPs.Target(peer)
+	routes := p.Routes()
+	target, err := routes.FakeIPs.Target(peer)
 	if err != nil {
 		return nil, err
+	}
+	switch routes.Target(target) {
+	case routing.Block:
+		return nil, routing.ErrBlocked
+	case routing.Direct:
+		conn, err := p.dialDirect(ctx, "udp", target)
+		if err != nil {
+			return nil, err
+		}
+		return &directPacket{Conn: conn, peer: net.UDPAddrFromAddrPort(peer)}, nil
+	}
+	if !routes.FakeIPs.Contains(peer.Addr()) {
+		return p.DialPacket(ctx)
 	}
 	return p.dialPacket(ctx, peer, socks5.ParseAddrString(target))
 }

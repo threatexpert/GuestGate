@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"guestgate/internal/fakeip"
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -24,8 +24,7 @@ func TestSwitchPreservesGuestDNS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.FakeIPs, err = fakeip.New(true, netip.MustParsePrefix("10.10.0.0/24"), dns)
-	if err != nil {
+	if err = client.ConfigureRouting(routing.Rules{}, false, netip.MustParsePrefix("10.10.0.0/24"), dns); err != nil {
 		t.Fatal(err)
 	}
 	packets := make(chan []byte, 8)
@@ -87,8 +86,33 @@ func TestSwitchPreservesGuestDNS(t *testing.T) {
 		}
 	}
 
+	update := func(raw string, valid bool) {
+		t.Helper()
+		err := route.command(t.Context(), Command{ID: 3, Action: "routing-rules", RouteRules: raw}, dns, onError)
+		if err != nil || (reply.Error == "") != valid || route.f != old {
+			t.Fatalf("live update: %+v, %v", reply, err)
+		}
+	}
+	update("BLOCK fusion.example:8443", true)
 	mapped := query()
-	if !client.FakeIPs.Contains(mapped) {
+	update("BLOCK fusion.example:443", true)
+	update("invalid", false)
+	if got := query(); got != mapped {
+		t.Fatalf("changed cached address after edit: %s", got)
+	}
+	if _, err := old.DialTCP(t.Context(), netip.AddrPort{}, netip.AddrPortFrom(mapped, 443)); err != routing.ErrBlocked {
+		t.Fatal("cached address escaped block", err)
+	}
+	update("", true)
+	peer := netip.AddrPortFrom(mapped, 443)
+	if target, err := client.Routes().FakeIPs.Target(peer); err != nil || target != "fusion.example:443" || client.Routes().Rules.Target(target, false) != routing.Proxy {
+		t.Fatal("clearing rules lost cached mapping", target, err)
+	}
+	if client.Routes().FakeIPs.Contains(netip.MustParseAddr("198.18.0.0")) {
+		t.Fatal("clearing rules reserved an unused pool address")
+	}
+	update("BLOCK fusion.example:443", true)
+	if !client.Routes().FakeIPs.Contains(mapped) {
 		t.Fatalf("unexpected FakeIP for guest query: %s", mapped)
 	}
 	if err := route.command(t.Context(), Command{ID: 1, Action: "switch", Proxy: "ftp://127.0.0.1:1080"}, dns, onError); err != nil || reply.Error == "" || route.f != old {
@@ -102,10 +126,13 @@ func TestSwitchPreservesGuestDNS(t *testing.T) {
 	default:
 		t.Fatal("previous DNS relay survived the switch")
 	}
-	if target, err := route.f.client.FakeIPs.Target(netip.AddrPortFrom(mapped, 443)); err != nil || target != "fusion.example:443" {
+	if target, err := route.f.client.Routes().FakeIPs.Target(netip.AddrPortFrom(mapped, 443)); err != nil || target != "fusion.example:443" {
 		t.Fatalf("lost live FakeIP mapping: %q %v", target, err)
 	}
 	if got := query(); got != mapped {
 		t.Fatalf("new route answered %s for %s", got, mapped)
+	}
+	if _, err := route.f.DialTCP(t.Context(), netip.AddrPort{}, netip.AddrPortFrom(mapped, 443)); err != routing.ErrBlocked {
+		t.Fatalf("lost domain block after switching upstream: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package fusion
 import (
 	"context"
 	"errors"
+	"guestgate/internal/traffic"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -22,18 +23,20 @@ import (
 )
 
 type Command struct {
+	TrafficQuery               traffic.Query
 	File                       *filebridge.Command `json:",omitempty"`
-	PortMappings               string
+	PortMappings, RouteRules   string
 	ID, ConnectionID           uint64
 	Action, Proxy, Query, Kind string
 	Offset                     int
 }
 type LiveEvent struct {
-	File  *filebridge.Result       `json:",omitempty"`
-	ID    uint64                   `json:",omitempty"`
-	Error string                   `json:",omitempty"`
-	Page  *upstream.ConnectionPage `json:",omitempty"`
-	Stats *telemetry.SessionStats  `json:",omitempty"`
+	Traffic *traffic.Page            `json:",omitempty"`
+	File    *filebridge.Result       `json:",omitempty"`
+	ID      uint64                   `json:",omitempty"`
+	Error   string                   `json:",omitempty"`
+	Page    *upstream.ConnectionPage `json:",omitempty"`
+	Stats   *telemetry.SessionStats  `json:",omitempty"`
 }
 
 type forwarding struct {
@@ -60,10 +63,11 @@ func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.
 		}
 		return nil, errors.New("虚拟网关未开放此端口")
 	}
-	if dst.Port() == 53 && f.client.FakeIPs != nil && !f.client.FakeIPs.Contains(dst.Addr()) {
-		return f.dns.OpenTCP(f.ctx, dst), nil
+	routes := f.client.Routes()
+	if dst.Port() == 53 && !routes.FakeIPs.Contains(dst.Addr()) {
+		return f.dns.OpenTCP(f.ctx, dst)
 	}
-	target, err := f.client.FakeIPs.Target(dst)
+	target, err := routes.FakeIPs.Target(dst)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +97,7 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 	if dst == f.gatewayIP {
 		return nil
 	}
-	if id.LocalPort != 53 || f.client.FakeIPs.Contains(dst) {
+	if id.LocalPort != 53 || f.client.Routes().FakeIPs.Contains(dst) {
 		return flowrelay.ForwardUDP(ctx, guest, out)
 	}
 	select {
@@ -226,9 +230,16 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 	case "probe":
 		l.startProbe(dns)
 		l.startIPv6Probe()
+	case "traffic":
+		// Sorting a large snapshot must not pause the guest frame loop.
+		meter, emit := l.f.client.Traffic, l.emit
+		go func() { page := meter.Page(c.TrafficQuery); emit(LiveEvent{ID: c.ID, Traffic: &page}) }()
+		return nil
 	case "connections":
 		page := l.f.sockets.Page(c.Offset, c.Query, c.Kind)
 		response.Page = &page
+	case "routing-rules":
+		err = l.f.client.UpdateRoutingRules(c.RouteRules)
 	case "disconnect-one":
 		err = l.f.sockets.Disconnect(c.ConnectionID)
 	case "disconnect", "switch":
@@ -242,7 +253,7 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 			break
 		}
 		var next *forwarding
-		client.FakeIPs = l.f.client.FakeIPs
+		client.InheritRoutes(l.f.client)
 		next, err = newForwarding(ctx, client, l.f.gatewayIP, l.f.send, l.ipv6 != nil)
 		if err != nil {
 			break

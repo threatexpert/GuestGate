@@ -17,7 +17,7 @@ func TestPreferencesSurviveRestartAndDuplicateNames(t *testing.T) {
 	if p, err := Load(first); err != nil || p != nil {
 		t.Fatal("new profile", err)
 	}
-	a := Preferences{Proxy: "socks5://alice:secret@127.0.0.1:1080", DNS: "8.8.8.8", RESTPassword: "rest-secret", PortMappings: "TCP 13389:3389", AllowHostAccess: true, SkipExitConfirmation: true, RecordingRoot: t.TempDir()}
+	a := Preferences{Proxy: "socks5://alice:secret@127.0.0.1:1080", DNS: "8.8.8.8", RESTPassword: "rest-secret", RouteRules: "DIRECT example.com:443", PortMappings: "TCP 13389:3389", AllowHostAccess: true, SkipExitConfirmation: true, RecordingRoot: t.TempDir()}
 	b := Preferences{Proxy: "localhost:1081", DNS: "1.1.1.1"}
 	if err := Save(first, a); err != nil {
 		t.Fatal(err)
@@ -33,6 +33,11 @@ func TestPreferencesSurviveRestartAndDuplicateNames(t *testing.T) {
 	a.DNS = "9.9.9.9"
 	if err = Save(first, a); err != nil {
 		t.Fatal(err)
+	}
+	invalid := a
+	invalid.RouteRules = "DIRECT example.com:65536"
+	if err := Save(first, invalid); err == nil {
+		t.Fatal("invalid edit replaced the VM's saved rules")
 	}
 	for vm, want := range map[string]Preferences{strings.ToUpper(first): a, second: b} {
 		got, err := Load(vm)

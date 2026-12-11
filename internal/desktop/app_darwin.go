@@ -95,6 +95,9 @@ func (*App) LoadPreferences(vm string) (*profiles.Preferences, error) {
 	return p, err
 }
 func (*App) SavePreferences(vm string, p profiles.Preferences) error {
+	if err := p.ValidateRoutes(); err != nil {
+		return err
+	}
 	p.RESTPassword, p.RecordTraffic, p.RecordingRoot = "", false, ""
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -276,7 +279,7 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared bool
 	}
 	end := context.AfterFunc(ctx, func() { in.Close() })
 	defer end()
-	if err = json.NewEncoder(in).Encode(map[string]any{"VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "EnableIPv6": prefs.EnableIPv6, "PortMappings": prefs.PortMappings}); err != nil {
+	if err = json.NewEncoder(in).Encode(map[string]any{"RouteRules": prefs.RouteRules, "VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "EnableIPv6": prefs.EnableIPv6, "PortMappings": prefs.PortMappings}); err != nil {
 		in.Close()
 		cmd.Wait()
 		return err

@@ -15,7 +15,7 @@
 
 GuestGate provides transparent proxying for VMware Workstation on Windows and VMware Fusion on macOS. Select a running VM and enter an upstream proxy address. Applications in the guest can then use the proxy without individual configuration.
 
-Strict isolation is enabled by default. GuestGate connects the VM to a private network that prevents direct connections to the host and other VMs. The gateway sends TCP, UDP, and DNS traffic through the selected proxy. The upstream proxy’s routing and access rules determine which destinations it can reach.
+Strict isolation is enabled by default. GuestGate connects the VM to a private network that prevents direct connections to the host and other VMs. The gateway sends TCP, UDP, and DNS traffic through the selected proxy by default. Each VM can block selected destinations or connect to them directly from the host.
 
 If the proxy disconnects or GuestGate stops, the VM stays on the selected network. GuestGate checks the adapter binding at startup. If you manually switch to NAT or bridged networking, or add an adapter while the VM is running, the guest may gain a direct route. GuestGate does not periodically check for or disconnect those adapters.
 
@@ -68,6 +68,28 @@ Click **Hide** to keep the connection and any transfer active in the background.
 
 The scripts support Windows PowerShell 5.1, PowerShell 7, or Python 3.7+ with its standard library and run with the guest user's permissions. [File management protocol](./docs/file-protocol.md)
 
+## Traffic analysis
+
+Open **Traffic analysis** in a VM’s active proxy session to see IP bytes observed by the gateway, including headers and retransmissions. The default view ranks domains and IPs by total bytes. **View flows** shows protocol and both endpoint addresses and ports. Sort by **First seen** to find newly active targets. Totals survive upstream changes and reset with the proxy session.
+
+Attribution uses observed A and AAAA answers and their CNAME chains, including FakeIP answers. A shared IP uses its first observed domain. Unidentified addresses appear as IPs. Hide trusted targets from the default view or select **Show hidden** to reveal them. The hidden list belongs to the VM and supports UTF-8 text import and export. **Block target** adds the selected domain or IP to the current VM’s block rules.
+
+## Per-VM routing
+
+Select a VM and open **VM configuration → Routing rules…**. Enter one destination per line under **Block** or **Direct from host**. Use domains, individual IPv4 or IPv6 addresses, or networks in CIDR notation. For example, `172.16.0.0/16:8000` matches port 8000 throughout that IPv4 network, and `[2001:db8::/32]:443` matches port 443 on that IPv6 network.
+
+`*:8000` matches port 8000 on every forwarded destination, including domains, IPv4 and IPv6. Omit the port or use `:*` for all ports on the given address, as in `*.you.com:*`. You can edit rules while this VM’s proxy session is ready. Click **Save** to apply them to new queries and connections immediately. Established connections keep their route.
+
+**Export rules…** writes both lists to one UTF-8 text file. **Import rules…** validates the file and fills both lists for review. Click **Save** to keep the imported rules. **Copy routing rules** and **Paste rules** also transfer both lists. Legacy files with one `BLOCK` or `DIRECT` rule per line are also supported. You can also import and save rules during a session.
+
+Blocks take priority. The host opens direct connections and sends unmatched traffic through the upstream proxy. With `*.you.com` in **Block**, the gateway answers DNS queries for `a.you.com` locally with NOERROR and zero answer records in either FakeIP mode. The wildcard covers subdomains. To include the base domain, add `you.com` on its own line.
+
+With FakeIP off, a domain in the direct list selects the host system resolver for A and AAAA queries. A port on the domain entry has no effect on DNS. For example, if the host resolves `intranet.example.org` to `172.16.1.20`, also add `172.16.1.20:8000` or `172.16.0.0/16:8000` to send port 8000 directly. Other ports use the upstream unless another rule matches.
+
+With FakeIP on, ordinary A queries receive a synthetic address. The gateway recovers the domain from its mapping and checks the connection port. A direct entry of `intranet.example.org:8000` is sufficient for port 8000.
+
+With FakeIP off, a port-specific domain block alone still uses a synthetic A answer to identify the domain at connect time. Use IP rules for applications using encrypted DNS. Local traffic exchanged directly on a shared host-only subnet bypasses the gateway.
+
 ## Global settings
 
 Open **Global settings** in the sidebar, choose a category, and click **Save** to apply your changes.
@@ -89,7 +111,7 @@ When starting or stopping a shared session, GuestGate uses the selected adapter�
 
 The Mac and Windows apps share the same Wails interface. Once a session is ready, the session card shows upload and download speeds, traffic totals, the upstream address, and service, TCP, and UDP probe results. On macOS, GuestGate probes the upstream when the session first becomes ready. Click **Test upstream proxy** to probe again.
 
-When switching upstream proxies, you can verify the new exit IP before confirming. Confirmation closes existing connections and sends new connections through the new proxy. Traffic totals carry over. Run a manual probe to check the new upstream. **View connections…** lets you filter connections and disconnect one or all of them. The Mac app stores per-VM configuration in the login keychain. TLS decryption, traffic recording, and per-event network activity logs are currently available on Windows only.
+When switching upstream proxies, you can verify the new exit IP before confirming. Confirmation closes existing connections. New flows follow the VM’s routing rules and proxied traffic uses the new upstream. Traffic totals carry over. Run a manual probe to check the new upstream. **View connections…** lets you filter connections and disconnect one or all of them. The Mac app stores per-VM configuration in the login keychain. TLS decryption, traffic recording, and per-event network activity logs are currently available on Windows only.
 
 ## Windows quick start
 
@@ -107,7 +129,7 @@ Extract the ZIP for your Windows host architecture. The host needs a compatible 
 
 For GONC, set `psk` to the upstream’s pre-shared key. For HTTP Basic authentication, use `http://username:password@host:port`. To forward DNS through an HTTP proxy, the proxy must allow CONNECT to port 53 on the selected DNS server.
 
-**FakeIP** is optional for each VM and defaults to off. Select **Enable FakeIP** to use it from the next session. For ordinary guest DNS requests on UDP or TCP port 53, GuestGate immediately returns a synthetic IPv4 address for A queries and an empty answer for AAAA queries. When the guest connects to a synthetic address, GuestGate passes the original domain and port to the upstream for TCP and, when supported, UDP.
+**FakeIP** is optional for each VM and defaults to off. Select **Enable FakeIP** to use it from the next session. Whole-domain blocks still return empty answers. For other ordinary guest DNS requests on UDP or TCP port 53, GuestGate immediately returns a synthetic IPv4 address for A queries and an empty answer for AAAA queries. When the guest connects to a synthetic address, GuestGate matches the original domain and port against the routing rules. Allowed connections use the upstream proxy by default.
 
 Each session chooses either `198.18.0.0/16` or `198.19.0.0/16` to avoid the guest subnet and configured DNS address. Mappings are private to the VM, survive upstream switches and connection resets, and are released when the session ends. Leave FakeIP off to observe real DNS answers or NXDOMAIN responses, or to reach an actual service in the reserved range. Other record types and queries requesting DNSSEC data use the configured resolver. Application-managed DoH and DoT are forwarded as ordinary proxy traffic.
 

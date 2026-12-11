@@ -4,7 +4,7 @@ import Darwin
 
 // Private stdio protocol. The parent owns stdin for the lifetime of a session.
 @main enum Controller {
-    struct Configuration: Decodable { let VM, Proxy, DNS: String; let Shared, FakeIP, EnableIPv6: Bool?; let PortMappings: String? }
+    struct Configuration: Decodable { let VM, Proxy, DNS: String; let Shared, FakeIP, EnableIPv6: Bool?; let PortMappings, RouteRules: String? }
     static func emit(_ value: Any) throws {
         var data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
         data.append(10)
@@ -21,7 +21,7 @@ import Darwin
         var status: OSStatus
         if save {
             let data = FileHandle.standardInput.readDataToEndOfFile()
-            guard data.count <= 16384, (try JSONSerialization.jsonObject(with:data)) is [String:Any] else {
+            guard data.count <= 64 * 1024, (try JSONSerialization.jsonObject(with:data)) is [String:Any] else {
                 throw Failure("虚拟机配置无效")
             }
             let update = [kSecValueData as String: data]
@@ -52,9 +52,9 @@ import Darwin
                 try profile(args[2], save: args[1] == "save")
             case "session":
                 let input = IPCReader(.standardInput)
-                guard let line = try input.header(limit: 48 * 1024) else { return }
+                guard let line = try input.header(limit: 96 * 1024) else { return }
                 let cfg = try JSONDecoder().decode(Configuration.self, from:line)
-                let session = FusionSession(vm:cfg.VM,proxy:cfg.Proxy,dns:cfg.DNS,shared:cfg.Shared ?? false,fakeIP:cfg.FakeIP ?? false,enableIPv6:cfg.EnableIPv6 ?? false,portMappings:cfg.PortMappings ?? "") { stage, detail, network in
+                let session = FusionSession(vm:cfg.VM,proxy:cfg.Proxy,dns:cfg.DNS,shared:cfg.Shared ?? false,fakeIP:cfg.FakeIP ?? false,enableIPv6:cfg.EnableIPv6 ?? false,portMappings:cfg.PortMappings ?? "",routeRules:cfg.RouteRules ?? "") { stage, detail, network in
                     try? emit(["Stage":stage,"Detail":detail,"Network":network])
                 }
                 DispatchQueue.global().async {

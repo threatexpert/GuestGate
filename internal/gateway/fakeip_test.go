@@ -11,7 +11,7 @@ import (
 
 	"github.com/threatexpert/flowrelay/socks5"
 	"golang.org/x/net/dns/dnsmessage"
-	"guestgate/internal/fakeip"
+	"guestgate/internal/routing"
 	"guestgate/internal/upstream"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
@@ -24,7 +24,7 @@ func TestFakeIPGuestForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.FakeIPs, err = fakeip.New(true, netip.MustParsePrefix("192.168.7.0/24"), netip.MustParseAddr("9.9.9.9"))
+	err = c.ConfigureRouting(routing.Rules{}, true, netip.MustParsePrefix("192.168.7.0/24"), netip.MustParseAddr("9.9.9.9"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestFakeIPGuestForwarding(t *testing.T) {
 	}
 	synthetic := msg.Answers[0].Body.(*dnsmessage.AResource).A
 	peer := netip.AddrFrom4(synthetic)
-	if !c.FakeIPs.Contains(peer) {
+	if !c.Routes().FakeIPs.Contains(peer) {
 		t.Fatal(peer)
 	}
 	// TCP DNS gives the same mapping without opening an upstream tunnel.

@@ -2,14 +2,14 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GuestGate</title><link rel="icon" href="guestgate.ico"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="files.css"></head>
 <body><header class="appbar"><div class="brand"><span class="brandmark" aria-hidden="true"></span><div class="brand-copy">
-<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.6</small></div>
-<p class="subtitle">VMware 虚拟机透明代理网关 · 整机流量仅经指定代理出口，杜绝直连泄露 <a class="header-link" id="open-guide" href="#guide-dialog" aria-haspopup="dialog" aria-controls="guide-dialog">工作原理</a></p>
+<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.7</small></div>
+<p class="subtitle">VMware 虚拟机透明代理网关 · 按虚拟机配置出口与分流 <a class="header-link" id="open-guide" href="#guide-dialog" aria-haspopup="dialog" aria-controls="guide-dialog">工作原理</a></p>
 </div></div></header>
 <dialog id="guide-dialog" class="app-dialog" aria-labelledby="guide-title">
-<h2 id="guide-title">架构级防漏原理（零直出保障）</h2>
+<h2 id="guide-title">虚拟机流量如何经过网关</h2>
 <ol class="guide-body">
   <li><strong>先切断外网：</strong> <span id="guide-network">将虚拟机网卡设为仅主机模式（Host-Only）或隔离模式，从底层剥夺其直连公网的能力。</span></li>
-  <li><strong>通过网关转发</strong> GuestGate 在宿主机上用 gVisor 的用户态 TCP/IP 协议栈处理虚拟机发出的数据包，再把外网流量转发给所选的上游代理。</li>
+  <li><strong>通过网关转发</strong> GuestGate 在宿主机上用 gVisor 的用户态 TCP/IP 协议栈处理虚拟机发出的数据包，按该虚拟机的分流规则处理连接，其余流量走上游代理。</li>
 </ol>
 <p class="guide-result"><strong>可靠性闭环：</strong> GuestGate 是虚拟机通往外部的唯一桥梁。虚拟机保持所选网卡配置时，代理停止即失去经网关的外网连接。运行中手动改接 NAT、桥接或新增网卡，可能产生直连。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
@@ -22,15 +22,15 @@
 <tr><th scope="row">虚拟机直接互访</th><td>无法访问。</td><td>同一仅主机网段内可直接互访。</td></tr>
 <tr><th scope="row">虚拟机直连宿主机</th><td>无法访问。</td><td>可访问宿主机对该网段开放且防火墙放行的端口。</td></tr>
 </tbody></table>
-<p class="guide-result">两种模式下，经网关转发的目标地址均由上游代理决定是否可达。停止代理后，网卡仍留在所选网络，本地互访范围见上表。</p>
+<p class="guide-result">两种模式下，网关都执行该虚拟机的分流规则。宿主机直连目标使用宿主机的网络与访问权限。停止代理后，网卡仍留在所选网络，本地互访范围见上表。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
 </dialog>
 <dialog id="fakeip-dialog" class="app-dialog" aria-labelledby="fakeip-title">
 <h2 id="fakeip-title">FakeIP 的原理与优缺点</h2>
-<p>虚拟机查询网站的 IPv4 地址时，GuestGate 会为普通 A 查询返回一个合成地址，并记住对应的域名。应用连接这个地址时，GuestGate 将域名和端口交给上游代理，由上游解析并连接网站。</p>
+<p>启用 FakeIP 后，整域阻断返回空答案，其他域名的普通 A 查询返回合成地址。应用连接这个地址时，GuestGate 从映射找回域名，结合端口匹配规则。命中直连规则由宿主机连接，其余未被阻断的连接走上游代理。</p>
 <ul class="guide-body">
   <li><strong>首次访问可能更快。</strong> 客户机可以立即开始连接，省去单独经代理查询 A 记录的往返。代理延迟较高时收益更明显；已有缓存或直接按 IP 访问时，收益有限。</li>
-  <li><strong>看到的 DNS 结果会改变。</strong> 普通 AAAA 查询返回空应答。不存在的域名也可能先得到合成 IPv4，直到连接时才报错。分析样本时，如果需要记录真实 IP 或观察“域名不存在”（NXDOMAIN），请关闭 FakeIP。</li>
+  <li><strong>看到的 DNS 结果会改变。</strong> 普通 AAAA 查询返回空应答。不存在的域名也可能先得到合成 IPv4，直到连接时才报错。分析样本时，如果需要记录真实 IP 或观察“域名不存在”（NXDOMAIN），请关闭 FakeIP 并移除匹配的域名分流规则。</li>
 </ul>
 <p>DNS 服务器仍用于 TXT、MX 等需要真实应答的查询和上游连通性探测。应用自带的加密 DNS（DoH、DoT）继续经代理转发。</p>
 <form method="dialog" class="guide-actions"><button class="primary" autofocus>关闭</button></form>
@@ -68,6 +68,7 @@
 <label class="host-policy"><input type="checkbox" name="blockHost" checked><span id="mode-label">启用严格隔离模式（不勾选则使用仅主机模式）</span></label>
 <a class="capture-link" href="#network-modes-dialog" aria-haspopup="dialog" aria-controls="network-modes-dialog">两种模式的说明</a>
 <a class="capture-link" href="#port-map-dialog" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</a>
+<a class="capture-link" href="#routing-rules-dialog" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</a> <a class="capture-link" id="edit-traffic-hidden" href="#traffic-list-dialog" aria-haspopup="dialog" aria-controls="traffic-list-dialog">分析隐藏名单…</a>
 </div>
 <div class="mode-option">
 <label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
@@ -85,6 +86,21 @@
 <div class="actions"><div><p class="quiet">虚拟机内的应用无需单独配置代理。</p><p id="uac-note" class="quiet" hidden>首次启用时，Windows 会请求管理员权限，用于配置 VMware 网络和 DHCP。</p><p id="switch-note" hidden></p><p id="problem" role="status"></p></div><button type="submit" id="start" class="primary">启用代理</button></div></form>
 </details>
 </div>
+<section id="traffic-page" hidden class="panel" aria-labelledby="traffic-title">
+<header class="dialog-heading"><div><h2 id="traffic-title">流量分析</h2><p class="path" id="traffic-vm"></p></div><button id="traffic-back" type="button">返回虚拟机</button></header>
+<div class="traffic-tools">
+<label>视图<select id="traffic-view"><option value="targets">按域名或 IP 汇总</option><option value="flows">五元组明细</option></select></label>
+<label>排序<select id="traffic-sort"><option value="total">总流量</option><option value="down">下载量</option><option value="up">上传量</option><option value="first">首次出现</option><option value="last">最近通信</option><option value="count">五元组数量</option></select></label>
+<label>顺序<select id="traffic-order"><option value="desc">降序</option><option value="asc">升序</option></select></label>
+<label>搜索<input id="traffic-search" type="search" placeholder="域名、IP 或协议"></label>
+</div>
+<div class="traffic-options"><label><input type="checkbox" id="traffic-hidden">显示已隐藏</label><button type="button" id="traffic-refresh">刷新统计</button><button type="button" id="traffic-trust">管理隐藏名单</button><button type="button" id="traffic-unfilter" hidden>清除目标筛选</button></div>
+<p class="quiet">统计本次会话中网关可见的双向 IP 字节（含包头和重传）。同一 IP 对应多个域名时采用本次会话最先观察到的 DNS 名称，未知时显示 IP。</p>
+
+<p id="traffic-note" role="status"></p><p id="traffic-action" role="status"></p>
+<div class="traffic-scroll"><table><thead id="traffic-head"></thead><tbody id="traffic-body"></tbody></table></div>
+<div class="traffic-options"><button type="button" id="traffic-prev">上一页</button><span id="traffic-page-number"></span><button type="button" id="traffic-next">下一页</button></div>
+</section>
 <section id="global-settings" hidden class="panel" aria-labelledby="global-settings-title">
   <h2 id="global-settings-title">全局设置</h2>
   <div class="settings-layout">
@@ -143,6 +159,28 @@
 <div class="log-tools"><span id="log-note" role="status"></span><button type="button" id="log-copy">复制日志</button><button type="button" id="log-clear">清空</button></div>
 <div id="log-lines" tabindex="0" aria-label="最近的活动日志"></div>
 </details></footer>
+<dialog id="traffic-list-dialog" class="app-dialog"><h3>此虚拟机的隐藏名单</h3>
+<p>每行一个域名或 IP。*.example.org 匹配子域名。名单只影响这台虚拟机的分析视图。</p>
+<textarea id="traffic-list" rows="10" spellcheck="false" aria-label="隐藏名单"></textarea>
+<p id="traffic-list-note" role="status"></p><div class="traffic-options">
+<button id="traffic-import" type="button">导入名单</button><button id="traffic-export" type="button">导出名单</button>
+<button id="traffic-list-save" class="primary" type="button">保存名单</button><button id="traffic-list-close" type="button">关闭</button></div></dialog>
+<dialog id="routing-rules-dialog" class="app-dialog" aria-labelledby="rules-title">
+<header class="dialog-heading"><div><h2 id="rules-title">分流规则</h2><p id="rules-vm" class="path"></p></div><button type="button" id="rules-close">关闭</button></header>
+<form id="routing-rules-form">
+<p class="quiet">每行一个域名、IP 或 CIDR 网段，可附端口。*:8000 匹配任意目的地址的 8000 端口；省略端口或写 :* 表示全部端口。阻断优先，其余流量走上游。规则按虚拟机保存。</p>
+<div class="rules-columns">
+<label for="rules-block">阻断<textarea id="rules-block" rows="7" autofocus spellcheck="false" autocapitalize="off" placeholder="*.example.org&#10;203.0.113.8:443"></textarea></label>
+<label for="rules-direct">宿主机直连<textarea id="rules-direct" aria-describedby="rules-direct-off rules-direct-on" rows="7" spellcheck="false" autocapitalize="off" placeholder="intranet.example.org&#10;172.16.0.0/16:8000"></textarea></label>
+</div>
+<p class="quiet">整域阻断会返回空 DNS 应答。填写端口时仅阻断该端口。*.example.org 只匹配子域名，根域名需另填一行。</p>
+<p class="quiet" id="rules-direct-off">FakeIP 关闭时，直连栏中的域名仅用于宿主机 DNS 解析。要让连接直连，请在同一栏添加匹配解析结果的 IP 或 CIDR 网段，可附端口。未命中直连或阻断规则的连接走上游代理。</p>
+<p class="quiet" id="rules-direct-on">FakeIP 开启时，网关从合成地址还原域名，按域名和端口决定是否直连。只填域名规则即可。</p>
+<p class="quiet" id="rules-running" hidden>保存后，新 DNS 查询和新连接立即使用新规则。已建立的连接保持原路线。</p>
+<p class="quiet" id="rules-status" role="status"></p>
+<div class="guide-actions rules-actions"><button type="button" id="rules-import">导入规则…</button><button type="button" id="rules-export">导出规则…</button><button type="button" id="copy-route-rules">复制分流规则</button><button type="button" id="rules-paste">粘贴规则</button><button type="submit" id="rules-save" class="primary">保存</button></div>
+</form>
+</dialog>
 <dialog id="port-map-dialog" class="app-dialog" aria-labelledby="port-map-title">
 <header class="dialog-heading"><div><h2 id="port-map-title">宿主机到虚拟机的端口映射</h2><p id="port-map-vm" class="path"></p></div><button type="button" id="port-map-close">关闭</button></header>
 <p id="port-map-help" class="quiet">省略监听地址时仅本机可访问。填 0.0.0.0 可监听所有 IPv4 网卡。会话运行中，点击应用即可更新监听端口。</p>
@@ -214,7 +252,7 @@
 <div class="connections-head"><div><h2 id="connections-title">上游 TCP 连接</h2><p id="connections-machine" class="path"></p></div><form method="dialog"><button>关闭</button></form></div>
 <p id="connections-count"></p>
 <div class="connections-filters"><label>搜索地址或端口<input id="connections-query" type="search" placeholder="目的地址、客户机源端点或宿主机本地端点" autocomplete="off"></label>
-<label>连接类型<select id="connections-kind"><option value="">全部类型</option><option value="TCP">TCP</option><option value="DNS TCP">DNS TCP</option><option value="UDP 控制">UDP 控制</option><option value="DNS UDP 控制">DNS UDP 控制</option><option value="上游握手">上游握手</option></select></label>
+<label>连接类型<select id="connections-kind"><option value="">全部类型</option><option value="TCP">TCP</option><option value="DNS TCP">DNS TCP</option><option value="TCP 直连">TCP 直连</option><option value="UDP 直连">UDP 直连</option><option value="UDP 控制">UDP 控制</option><option value="DNS UDP 控制">DNS UDP 控制</option><option value="上游握手">上游握手</option></select></label>
 <button type="button" id="connections-refresh">刷新</button></div>
 <div class="connections-scroll" tabindex="0" aria-label="活动连接列表"><table><thead><tr><th>类型</th><th>客户机源端点</th><th>宿主机本地端点</th><th>目的地址</th><th>建立时间</th><th>操作</th></tr></thead><tbody id="connections-body"></tbody></table></div>
 <p id="connections-status" class="quiet" role="status"></p>
@@ -249,7 +287,7 @@
 </dialog>
 <dialog id="closing" aria-labelledby="close-title"><h2 id="close-title">正在退出 GuestGate</h2><p id="close-note" role="status">清理完成后会自动关闭窗口。</p><ul id="close-list"></ul><button id="close-finish" hidden>关闭窗口</button></dialog>
 <template id="vm-tile"><button type="button" class="tile" aria-controls="vm-page" aria-pressed="false"><span class="monitor" aria-hidden="true"></span><span class="tile-info"><strong></strong><small></small><span class="tile-path"></span></span></button></template>
-<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><div class="session-actions"><button type="button" class="open-files" aria-haspopup="dialog" aria-expanded="false">文件管理…</button><button type="button" class="open-mappings" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button><button class="stop" type="button">停止代理</button></div></div>
+<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><div class="session-actions"><button type="button" class="open-files" aria-haspopup="dialog" aria-expanded="false">文件管理…</button><button type="button" class="open-mappings" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button><button class="open-traffic" type="button" aria-controls="traffic-page">流量分析</button><button type="button" class="open-rules" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</button><button class="stop" type="button">停止代理</button></div></div>
 <p class="isolation-status" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span></span></p>
 <p class="summary"></p>
 <p class="guest-help" hidden>
@@ -284,4 +322,4 @@ GuestGate 会继续自动检测。</p>
   <span class="step-state" role="img"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path/></svg></span>
   <span class="step-detail"></span>
 </li></template>
-<script src="messages-en.js"></script><script src="i18n.js"></script><script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="port-mappings.js"></script><script src="files.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="exit-confirmation.js"></script></body></html>
+<script src="messages-en.js"></script><script src="i18n.js"></script><script src="proxy-address.js"></script><script src="session-controls.js"></script><script src="port-mappings.js"></script><script src="routing-rules.js"></script><script src="files.js"></script><script src="app.js"></script><script src="global-settings.js"></script><script src="activity.js"></script><script src="traffic.js"></script><script src="exit-confirmation.js"></script></body></html>
