@@ -58,7 +58,11 @@ func (m *Meter) Page(q Query) Page {
 	m.mu.Lock()
 	entries := make([]entry, 0, len(m.flows))
 	for k, c := range m.flows {
-		entries = append(entries, entry{k, c, m.names[k.peer.Addr()]})
+		name := c.proxyHost
+		if name == "" || name == "*" {
+			name = m.names[k.peer.Addr()]
+		}
+		entries = append(entries, entry{k, c, name})
 	}
 	page.OmittedBytes, page.NamesFull = m.omitted, m.namesFull
 	m.mu.Unlock()

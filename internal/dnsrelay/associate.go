@@ -27,7 +27,7 @@ func exchangeTCPDNS(ctx context.Context, dialer proxy.ContextDialer, target stri
 // OpenTCP serves DNS-over-TCP from the guest on a session-owned stream.
 // Unhandled questions use the route configured for the requested resolver.
 func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
-	if r.upstream.Routes().Target(target.String()) == routing.Block {
+	if routes := r.upstream.Routes(); routes.AppPort == 0 && routes.Target(target.String()) == routing.Block {
 		return nil, routing.ErrBlocked
 	}
 	guest, local := net.Pipe()
@@ -49,11 +49,22 @@ func (r *Relay) OpenTCP(ctx context.Context, target netip.AddrPort) (net.Conn, e
 				return
 			}
 			routes := r.upstream.Routes()
+			var reply []byte
+			var ok bool
 			action := routes.Target(target.String())
-			if action == routing.Block {
-				return
+			if routes.AppPort != 0 {
+				reply, err = r.applicationDNS(ctx, routes, frame[2:], true)
+				if err != nil {
+					continue
+				}
+				ok = true
+			} else {
+				if action == routing.Block {
+					return
+				}
+				reply, ok = routes.FakeIPs.Answer(ctx, frame[2:], true)
 			}
-			if reply, ok := routes.FakeIPs.Answer(ctx, frame[2:], true); ok {
+			if ok {
 				answer := binary.BigEndian.AppendUint16(nil, uint16(len(reply)))
 				local.SetWriteDeadline(time.Now().Add(30 * time.Second))
 				r.upstream.Traffic.DNS(reply)

@@ -317,6 +317,9 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
+	if _, _, err = cfg.AppProxy.Endpoint(); err != nil {
+		return err
+	}
 	var active atomic.Pointer[capture.Recorder]
 	defer func() {
 		if r := active.Swap(nil); r != nil {
@@ -345,7 +348,7 @@ func (m *manager) run(ctx context.Context, cfg Config, p *setupProgress, session
 	if err != nil {
 		return err
 	}
-	err = client.ConfigureRouting(rules, cfg.FakeIP, v.subnet, v.dns)
+	err = client.ConfigureMode(rules, cfg.FakeIP, cfg.AppProxy, v.subnet, v.dns)
 	if err != nil {
 		return err
 	}

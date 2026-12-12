@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"guestgate/internal/routing"
 	"guestgate/internal/usersecret"
 )
 
@@ -50,6 +51,7 @@ func Load(vm string) (*Preferences, error) {
 	if err = json.Unmarshal(cleartext, &p); err != nil {
 		return nil, err
 	}
+	p.RouteRules = routing.UpgradeSavedRules(p.RouteRules)
 	return &p, nil
 }
 

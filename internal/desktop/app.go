@@ -247,6 +247,7 @@ func (a *App) StartVMWithHostAccess(vm, proxy, dns, restPassword string, allowHo
 	a.mu.Unlock()
 	cfg := gateway.Config{VM: vm, Proxy: proxy, DNS: ip.String(), RESTPassword: restPassword, AllowHostAccess: allowHostAccess}
 	if pref != nil {
+		cfg.AppProxy = pref.AppProxy
 		cfg.FakeIP = pref.FakeIP
 		cfg.EnableIPv6 = pref.EnableIPv6
 		cfg.PortMappings = pref.PortMappings

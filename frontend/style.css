@@ -59,6 +59,8 @@ h1{font-size:21px;letter-spacing:-.5px}.brand,.brand-copy{min-width:0}.subtitle{
 #routing-rules-form .rules-actions{gap:6px;flex-wrap:wrap}
 .rules-columns textarea{display:block;margin-top:5px;width:100%;resize:vertical;border:1px solid #b5c6cb;border-radius:6px;padding:7px 9px;font:13px/1.45 Consolas,monospace;color:inherit}
 #rules-status{overflow-wrap:anywhere}
+#rules-status[data-error=true]{color:#b42318;font-weight:600}
+.rules-columns textarea[aria-invalid=true]{border-color:#b42318}
 .settings-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px}
 .settings-footer{border-top:1px solid #d8e4e1;padding:10px 16px;display:grid;gap:7px}
 #prefs-path{overflow-wrap:anywhere}
@@ -272,3 +274,16 @@ details[open]>.config-head::after{transform:rotate(225deg);margin-top:6px}#save-
 #traffic-action:empty,#traffic-note:empty{display:none}
 
 #traffic-list{width:100%;box-sizing:border-box;resize:vertical;font-family:Consolas,monospace}
+
+.proxy-choice{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px}
+#proxy-mode-hint{flex:1 1 300px;margin:0;line-height:1.6}
+#proxy-mode-hint strong{color:#17695c}
+.proxy-choice label{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}
+.proxy-choice select{max-width:100%;min-width:0;border:1px solid #b5c6cb;border-radius:6px;padding:7px 8px;background:white;color:inherit}
+#app-options,.app-access{background:#eef6f3;border-left:3px solid #559988;margin-top:12px;padding:10px 12px}
+#app-options p,.app-access p{margin:6px 0 0}
+.app-address{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px}
+.app-address strong,.app-address button{flex:none}
+.app-address code{overflow-wrap:anywhere;user-select:text;font-size:14px}
+.app-address button{min-width:5em;padding:3px 6px;font-size:12px}
+.app-feedback{color:#a03e31;overflow-wrap:anywhere}.app-feedback:empty{display:none}

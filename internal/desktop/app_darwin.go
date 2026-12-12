@@ -21,6 +21,7 @@ import (
 	"guestgate/internal/fusion"
 	"guestgate/internal/portmap"
 	"guestgate/internal/profiles"
+	"guestgate/internal/routing"
 	"guestgate/internal/telemetry"
 	"guestgate/internal/upstream"
 )
@@ -92,6 +93,9 @@ func (*App) LoadPreferences(vm string) (*profiles.Preferences, error) {
 	}
 	var p *profiles.Preferences
 	err = json.Unmarshal(out, &p)
+	if err == nil && p != nil {
+		p.RouteRules = routing.UpgradeSavedRules(p.RouteRules)
+	}
 	return p, err
 }
 func (*App) SavePreferences(vm string, p profiles.Preferences) error {
@@ -279,7 +283,7 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared bool
 	}
 	end := context.AfterFunc(ctx, func() { in.Close() })
 	defer end()
-	if err = json.NewEncoder(in).Encode(map[string]any{"RouteRules": prefs.RouteRules, "VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "EnableIPv6": prefs.EnableIPv6, "PortMappings": prefs.PortMappings}); err != nil {
+	if err = json.NewEncoder(in).Encode(map[string]any{"AppProxy": prefs.AppProxy, "RouteRules": prefs.RouteRules, "VM": vm, "Proxy": proxy, "DNS": dns, "Shared": shared, "FakeIP": prefs.FakeIP, "EnableIPv6": prefs.EnableIPv6, "PortMappings": prefs.PortMappings}); err != nil {
 		in.Close()
 		cmd.Wait()
 		return err

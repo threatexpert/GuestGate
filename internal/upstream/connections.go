@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"guestgate/internal/routing"
 )
 
 type ConnectionInfo struct {
@@ -40,8 +42,14 @@ type GuestTCP struct {
 }
 
 func (c *Client) DialGuestTCP(ctx context.Context, target, source string) (net.Conn, error) {
+	return c.dialTracked(ctx, target, source, c.Routes().rawAction(target))
+}
+func (c *Client) DialAppTCP(ctx context.Context, target, source string) (net.Conn, error) {
+	return c.dialTracked(ctx, target, source, c.Routes().Target(target))
+}
+func (c *Client) dialTracked(ctx context.Context, target, source string, action routing.Action) (net.Conn, error) {
 	flow := &guestFlow{source: source}
-	conn, err := c.DialGuestStream(context.WithValue(ctx, guestKey{}, flow), target, c.Routes())
+	conn, err := c.dialStream(context.WithValue(ctx, guestKey{}, flow), target, action)
 	if err != nil {
 		return nil, err
 	}

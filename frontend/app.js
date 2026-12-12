@@ -82,12 +82,19 @@ function paintForm(fill = false) {
     fields.rest.value = row.prefs.RESTPassword || "";
     fields.blockHost.checked=isolated;
     fields.fakeIP.checked=!!row.prefs.FakeIP;
+    fields.proxyMode.value=row.prefs.AppProxy?.Enabled ? "apps" : "all";
+    fields.appAddress.value=row.prefs.AppProxy?.Address || "guestgate.test:3080";
     fields.ipv6.checked=!!row.prefs.EnableIPv6;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
   }
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
-  for (const input of [fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  const perApp = !!row.prefs.AppProxy?.Enabled;
+  el("app-hint").hidden=el("app-options").hidden=!perApp;
+  el("whole-hint").hidden=el("fake-choice").hidden=perApp;
+  fields.appAddress.required=perApp;
+  for (const input of [fields.proxyMode,fields.appAddress,fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  fields.fakeIP.disabled=!!locked || perApp;
   routingRules.sync();
   syncPortMappings(row, state);
   el("capture-help").hidden=!row.prefs.RecordTraffic;
@@ -301,7 +308,7 @@ function drawSessions() {
     const done=state.Steps.filter(s=>s.State==="done" || s.State==="skipped").length;
     paintSessionControls(card,state);
     card.querySelector(".isolation-status").hidden = !(state.Running && state.Phase === "ready");
-    setText(card.querySelector(".isolation-status span"), state.IsolatedNetwork ? "专用隔离网络 · 对外连接经上游代理" : "共享仅主机网络 · 可直连宿主机开放的端口");
+    setText(card.querySelector(".isolation-status span"), state.IsolatedNetwork ? (state.Stats?.AppEndpoint ? "专用隔离网络 · 按应用代理" : "专用隔离网络 · 对外连接经上游代理") : "共享仅主机网络 · 可直连宿主机开放的端口");
     const help = card.querySelector(".guest-help");
     help.hidden = !(state.Phase === "starting" && state.ShowGuestHelp);
     if (!help.hidden) {
@@ -340,7 +347,8 @@ function drawSessions() {
 form.oninput=()=>{
   const row=machines.get(selected);
   if (!row?.loaded) return;
-  row.prefs={...row.prefs,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
+  const AppProxy={Enabled:fields.proxyMode.value==="apps",Address:fields.appAddress.value.trim()};
+  row.prefs={...row.prefs,AppProxy,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
   row.error=""; save(row);paintForm();
 };
 el("export-ca").onclick=async()=>{

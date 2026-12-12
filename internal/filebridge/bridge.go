@@ -31,10 +31,11 @@ type Result struct {
 }
 
 type Bridge struct {
-	mu      sync.RWMutex
-	id      string
-	current *filemanager.Manager
-	pending chan struct{}
+	ReservedPort uint16
+	mu           sync.RWMutex
+	id           string
+	current      *filemanager.Manager
+	pending      chan struct{}
 }
 
 func (b *Bridge) Dial(port uint16) (net.Conn, bool, error) {
@@ -68,7 +69,7 @@ func (b *Bridge) Dispatch(ctx context.Context, ip netip.Addr, c *Command, reply 
 	if c.Action == "open" {
 		b.Close()
 		m := new(filemanager.Manager)
-		state, err := m.Open(ip)
+		state, err := m.OpenExcept(ip, b.ReservedPort)
 		if err != nil {
 			reply(r, err)
 			return

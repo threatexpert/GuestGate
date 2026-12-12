@@ -25,16 +25,45 @@ function createRoutingRulesDialog() {
     el("rules-running").hidden = !states[row.key]?.Running;
   }
 
+  let validationTimer, revision = 0;
+  function resetStatus() {
+    clearTimeout(validationTimer);
+    revision++;
+    delete status.dataset.error;
+    block.removeAttribute("aria-invalid");
+    direct.removeAttribute("aria-invalid");
+    setText(status, "");
+  }
+  function showError(err) {
+    const message = String(err?.message || err).replace(/^Error:\s*/, "");
+    status.dataset.error = "true";
+    if (message.startsWith("阻断列表")) block.setAttribute("aria-invalid", "true");
+    if (message.startsWith("宿主机直连列表")) direct.setAttribute("aria-invalid", "true");
+    setText(status, message);
+  }
+
   async function run(action) {
     if (busy) return;
     busy = true;
     sync();
-    setText(status, "");
+    resetStatus();
     try { await action(); }
-    catch (err) { setText(status, String(err)); }
+    catch (err) { showError(err); }
     finally { busy = false; sync(); }
   }
-  block.oninput = direct.oninput = () => { setText(status, ""); sync(); };
+  // Use the same parser as save/export. Editing a draft never updates live rules.
+  block.oninput = direct.oninput = () => {
+    resetStatus();
+    sync();
+    const ticket = revision;
+    validationTimer = setTimeout(async () => {
+      if (!dialog.open || ticket !== revision) return;
+      try { await api.RoutingText(draft()); }
+      catch (err) {
+        if (dialog.open && ticket === revision) showError(err);
+      }
+    }, 300);
+  };
   close.onclick = () => dialog.close();
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
   copy.onclick = () => run(async () => {
@@ -77,6 +106,9 @@ function createRoutingRulesDialog() {
       const target = machines.get(key);
       if (!target?.loaded || busy) return;
       row = target;
+      const perApp=!!row.prefs.AppProxy?.Enabled;
+      for (const id of ["rules-general","rules-block-help","rules-direct-off","rules-direct-on"]) el(id).hidden=perApp;
+      el("rules-app-help").hidden=!perApp;
       session = states[key]?.Running ? states[key].SessionID : "";
       setRawText(el("rules-vm"), row.vm.Name + " · " + displayPath(row.vm.Path));
       initial = {Block:"", Direct:""};

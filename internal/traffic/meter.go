@@ -3,6 +3,7 @@ package traffic
 
 import (
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ type tuple struct {
 	proto       byte
 }
 type counters struct {
+	proxyHost   string
 	up, down    uint64
 	first, last int64
 }
@@ -161,6 +163,31 @@ func (m *Meter) Observe(kind uint16, p []byte, upload bool) {
 	}
 	c.last = now
 	m.flows[k] = c
+}
+
+// ProxyTarget annotates the existing wire tuple without counting its bytes
+// twice. A shared tuple with multiple destinations stays under the gateway.
+func (m *Meter) ProxyTarget(guest, gateway netip.AddrPort, proto byte, target string) {
+	if m == nil {
+		return
+	}
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	key := tuple{guest, gateway, proto}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.flows[key]
+	if !ok || c.proxyHost == host || c.proxyHost == "*" {
+		return
+	}
+	if c.proxyHost != "" {
+		host = "*"
+	}
+	c.proxyHost = host
+	m.flows[key] = c
 }
 
 // DNS records only addresses reachable from the question through its answer

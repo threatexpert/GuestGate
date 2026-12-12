@@ -81,3 +81,20 @@ func TestIPv6FragmentAndHiddenFile(t *testing.T) {
 		t.Fatal("accepted wildcard IP")
 	}
 }
+
+func TestProxyTargetOnWireTuple(t *testing.T) {
+	var m Meter
+	g := netip.MustParseAddrPort("10.0.0.9:2000")
+	p := netip.MustParseAddrPort("10.0.0.1:3080")
+	m.Observe(0x0800, packet4(g, p, 6, 40), true)
+	m.ProxyTarget(g, p, 6, "Site.Example:443")
+	m.Observe(0x0800, packet4(p, g, 6, 1400), false)
+	rows := m.Page(Query{Flows: true}).Rows
+	if len(rows) != 1 || rows[0].Target != "site.example" || rows[0].Peer != p.String() || rows[0].Down != 1400 || rows[0].Up != 40 {
+		t.Fatal(rows)
+	}
+	m.ProxyTarget(g, p, 6, "other.example:443")
+	if got := m.Page(Query{}).Rows[0].Target; got != "10.0.0.1" {
+		t.Fatal(got)
+	}
+}

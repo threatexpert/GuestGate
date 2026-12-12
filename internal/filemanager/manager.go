@@ -61,7 +61,8 @@ func random(n int64) (int64, error) {
 	return value.Int64(), nil
 }
 
-func (m *Manager) Open(gateway netip.Addr) (State, error) {
+func (m *Manager) Open(gateway netip.Addr) (State, error) { return m.OpenExcept(gateway, 0) }
+func (m *Manager) OpenExcept(gateway netip.Addr, reserved uint16) (State, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.address.IsValid() {
@@ -77,7 +78,7 @@ func (m *Manager) Open(gateway netip.Addr) (State, error) {
 			return State{}, err
 		}
 		addr := netip.AddrPortFrom(gateway, uint16(49152+offset))
-		if !slices.Contains(endpoints[:i], addr) {
+		if addr.Port() != reserved && !slices.Contains(endpoints[:i], addr) {
 			endpoints[i] = addr
 			i++
 		}

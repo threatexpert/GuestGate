@@ -38,7 +38,7 @@ func TestBlockedDomainAnswersOnUDPAndTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := c.UpdateRoutingRules("[block]\n*.you.com"); err != nil {
+	if err := c.UpdateRoutingRules("[block]\n*.you.com:*"); err != nil {
 		t.Fatal(err)
 	}
 	udp, err := r.Exchange(ctx, resolver, query)
@@ -212,7 +212,7 @@ func TestHostDNSForDirectDomain(t *testing.T) {
 				}
 			}
 		}
-		if err := client.UpdateRoutingRules("BLOCK localhost"); err != nil {
+		if err := client.UpdateRoutingRules("BLOCK localhost:*"); err != nil {
 			t.Fatal(err)
 		}
 		for _, ip := range ips {

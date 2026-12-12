@@ -86,7 +86,7 @@ func TestSwitchDropsTCPAndUDPControlBeforeNewForwarding(t *testing.T) {
 	}
 	pc, control := associate("192.0.2.53:42")
 	single, remoteControl := associate("192.0.2.54:43")
-	match := old.sockets.Page(0, ":43", upstream.UDPControl)
+	match := old.sockets.Page(0, "192.0.2.54:43", upstream.UDPControl)
 	if match.Matched != 1 {
 		t.Fatalf("control lookup: %+v", match)
 	}

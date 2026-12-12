@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"guestgate/internal/appproxy"
 	"guestgate/internal/dnsrelay"
 	"guestgate/internal/filebridge"
 	"guestgate/internal/guestipv6"
@@ -40,6 +41,7 @@ type LiveEvent struct {
 }
 
 type forwarding struct {
+	apps      appproxy.Server
 	files     filebridge.Bridge
 	gatewayIP netip.Addr
 	ctx       context.Context
@@ -58,6 +60,14 @@ type forwarding struct {
 func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.Conn, error) {
 	// Replies to mapped connections are consumed by their stack endpoint.
 	if dst.Addr() == f.gatewayIP {
+		if port := f.client.Routes().AppPort; port != 0 {
+			if dst.Port() == port {
+				return f.apps.Endpoint(src, dst), nil
+			}
+			if dst.Port() == 53 {
+				return f.dns.OpenTCP(f.ctx, dst)
+			}
+		}
 		if conn, matched, err := f.files.Dial(dst.Port()); matched {
 			return conn, err
 		}
@@ -81,6 +91,10 @@ func (f *forwarding) DialUDP(ctx context.Context, _, dst netip.AddrPort) (net.Pa
 }
 
 func serveTCP(ctx context.Context, guest adapter.TCPConn, remote net.Conn) error {
+	if endpoint, ok := remote.(*appproxy.Endpoint); ok {
+		endpoint.Serve(ctx, guest)
+		return nil
+	}
 	if tracked, ok := remote.(*upstream.GuestTCP); ok {
 		tracked.BindAbort(guest.Abort)
 		remote = tracked.Conn
@@ -95,7 +109,16 @@ func (f *forwarding) serveUDP(ctx context.Context, guest adapter.UDPConn, out fl
 		return errors.New("无效的目的地址")
 	}
 	if dst == f.gatewayIP {
-		return nil
+		if f.client.Routes().AppPort == 0 {
+			return nil
+		}
+		if id.LocalPort != 53 {
+			src, ok := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+			if ok {
+				f.apps.ServeUDP(guest, netip.AddrPortFrom(src.Unmap(), id.RemotePort), id.LocalPort)
+			}
+			return nil
+		}
 	}
 	if id.LocalPort != 53 || f.client.Routes().FakeIPs.Contains(dst) {
 		return flowrelay.ForwardUDP(ctx, guest, out)
@@ -119,6 +142,9 @@ func newForwarding(parent context.Context, c *upstream.Client, gatewayIP netip.A
 		dns: dnsrelay.New(ctx, c), dnsSlots: make(chan struct{}, 64),
 		link: channel.New(256, 1500, ""), send: send,
 	}
+	f.apps.Client = c
+	f.dns.Gateway = func() netip.Addr { return gatewayIP }
+	f.files.ReservedPort = c.Routes().AppPort
 	session, err := dnsrelay.StartGuestSession(ctx, flowrelay.Config{
 		Link: f.link, Outbound: f, RejectIPv6: !enableIPv6, ServeTCP: serveTCP, ServeUDP: f.serveUDP,
 	})

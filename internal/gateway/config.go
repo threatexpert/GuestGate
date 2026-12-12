@@ -5,10 +5,12 @@ import (
 	"net/netip"
 	"strings"
 
+	"guestgate/internal/routing"
 	"guestgate/internal/settings"
 )
 
 type Config struct {
+	AppProxy                     routing.AppProxy
 	RouteRules                   string
 	PortMappings                 string
 	VM, Proxy, RESTPassword, DNS string

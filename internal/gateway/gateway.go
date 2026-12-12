@@ -23,6 +23,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
+	"guestgate/internal/appproxy"
 	"guestgate/internal/capture"
 	"guestgate/internal/dnsrelay"
 	"guestgate/internal/filebridge"
@@ -36,6 +37,7 @@ import (
 const proxyTCPTimeout = 26 * time.Second
 
 type gatewayHandler struct {
+	apps        appproxy.Server
 	files       filebridge.Bridge
 	session     *flowrelay.Session
 	gateway     *gateway
@@ -89,6 +91,14 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 		return nil, errors.New("无效的目的地址")
 	}
 	if h.isGateway(peer.Addr()) {
+		if port := h.dialer.Routes().AppPort; port != 0 {
+			if peer.Port() == port {
+				return h.apps.Endpoint(src, peer), nil
+			}
+			if peer.Port() == 53 {
+				return h.dns.OpenTCP(h.ctx, peer)
+			}
+		}
 		if conn, matched, err := h.files.Dial(peer.Port()); matched {
 			if err != nil {
 				return nil, err
@@ -129,7 +139,7 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 		}
 		h.gateway.recording().Failed(destination, false, err)
 	} else {
-		if h.dialer.Routes().Target(destination) == routing.Direct {
+		if h.dialer.Routes().AppPort != 0 || h.dialer.Routes().Target(destination) == routing.Direct {
 			h.activity.add("TCP", destination+" · 宿主机已直连")
 		} else {
 			h.activity.add("TCP", destination+" · 上游代理已连接")
@@ -167,6 +177,10 @@ func (h *gatewayHandler) crlRecorder() *capture.Recorder {
 }
 
 func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, remote net.Conn) error {
+	if endpoint, ok := remote.(*appproxy.Endpoint); ok {
+		endpoint.Serve(ctx, guest)
+		return nil
+	}
 	if tracked, ok := remote.(*upstream.GuestTCP); ok {
 		// Bind this connection's endpoint so a later reuse of its tuple remains independent.
 		tracked.BindAbort(guest.Abort)
@@ -175,6 +189,12 @@ func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, re
 	if _, local := remote.(virtualConnection); local {
 		return flowrelay.RelayTCP(ctx, guest, remote)
 	}
+	id := guest.ID()
+	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	dst, _ := h.dialer.Routes().FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
+	return h.relayTCP(ctx, guest, remote, dst)
+}
+func (h *gatewayHandler) relayTCP(ctx context.Context, guest, remote net.Conn, dst string) error {
 	h.flowMu.Lock()
 	recorder := h.gateway.recording()
 	if recorder != nil {
@@ -193,9 +213,6 @@ func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, re
 		}
 		h.flowMu.Unlock()
 	}()
-	id := guest.ID()
-	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	dst, _ := h.dialer.Routes().FakeIPs.Target(netip.AddrPortFrom(ip.Unmap(), id.LocalPort))
 	err := recorder.Relay(ctx, guest, remote, dst, "http://"+h.gateway.ip.String()+recorder.CRLPath())
 	if err != nil && ctx.Err() == nil {
 		h.activity.add("录制", dst+" · "+err.Error())
@@ -206,8 +223,20 @@ func (h *gatewayHandler) serveTCP(ctx context.Context, guest adapter.TCPConn, re
 func (h *gatewayHandler) serveUDP(ctx context.Context, c adapter.UDPConn, out flowrelay.Outbound) error {
 	id := c.ID()
 	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok || h.isGateway(ip.Unmap()) {
+	if !ok {
 		return nil
+	}
+	if h.isGateway(ip.Unmap()) {
+		if h.dialer.Routes().AppPort == 0 {
+			return nil
+		}
+		if id.LocalPort != 53 {
+			src, ok := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+			if ok {
+				h.apps.ServeUDP(c, netip.AddrPortFrom(src.Unmap(), id.RemotePort), id.LocalPort)
+			}
+			return nil
+		}
 	}
 	if id.LocalPort != 53 || h.dialer.Routes().FakeIPs.Contains(ip) {
 		return flowrelay.ForwardUDP(ctx, c, out)
@@ -230,6 +259,9 @@ func (h *gatewayHandler) serveDNS(flowCtx context.Context, c adapter.UDPConn, ta
 		}
 		tap.Data(0, msg)
 		reply, err := h.dns.Exchange(ctx, target, msg)
+		if errors.Is(err, dnsrelay.ErrSilent) {
+			return nil, err
+		}
 		if err != nil {
 			h.activity.add("错误", "DNS "+query+" · "+err.Error())
 			tap.Note("DNS 转发失败：" + err.Error())
@@ -470,6 +502,10 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 		gateway: g, crlSlots: make(chan struct{}, 32), activity: g.activity,
 		dialer: client, ctx: child, dns: dnsrelay.New(child, client),
 	}
+	h.apps.Client = client
+	h.apps.Relay = h.relayTCP
+	h.dns.Gateway = func() netip.Addr { return g.ip }
+	h.files.ReservedPort = client.Routes().AppPort
 	session, err := dnsrelay.StartGuestSession(child, flowrelay.Config{
 		Link: link, Outbound: h, RejectIPv6: g.ipv6 == nil,
 		ServeTCP: h.serveTCP, ServeUDP: h.serveUDP,
@@ -571,6 +607,7 @@ func (m *manager) gatewayRun(ctx context.Context, v VM, dev string, client *upst
 	bindMappings := func() error {
 		return mappings.Bind(child, route.handler.session, g.ip, peerAddress())
 	}
+	p.state.Stats.AppEndpoint = client.Routes().AppEndpoint()
 	p.state.Stats.Server, p.state.Stats.DNS = client.Display(), v.dns.String()
 	sample := telemetry.Sample{At: since}
 	var probeResult chan dnsrelay.Health

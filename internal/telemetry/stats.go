@@ -6,6 +6,7 @@ import (
 )
 
 type SessionStats struct {
+	AppEndpoint                 string
 	TCPConnections, UDPControls int
 	Server, DNS, LocalTCPError  string
 	Health                      dnsrelay.Health

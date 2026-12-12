@@ -13,7 +13,7 @@
 
 ---
 
-GuestGate provides transparent proxying for VMware Workstation on Windows and VMware Fusion on macOS. Select a running VM and enter an upstream proxy address. Applications in the guest can then use the proxy without individual configuration.
+GuestGate provides whole-VM and per-app proxying for VMware Workstation on Windows and VMware Fusion on macOS. Select a running VM and enter an upstream proxy address. Whole-VM mode requires no per-app configuration. Alternatively, configure only selected apps to use the gateway proxy.
 
 Strict isolation is enabled by default. GuestGate connects the VM to a private network that prevents direct connections to the host and other VMs. The gateway sends TCP, UDP, and DNS traffic through the selected proxy by default. Each VM can block selected destinations or connect to them directly from the host.
 
@@ -37,11 +37,22 @@ Broadcom lists Intel and AMD x86-64 processors for Workstation hosts. [VMware Wo
 ## How it works
 
 1. **Isolate the adapter.** GuestGate connects the VM’s adapter to a host-only or private isolated network, removing its direct route to the internet.
-2. **Forward through the gateway.** GuestGate uses gVisor’s userspace TCP/IP stack on the host to process packets from the VM. It forwards outbound traffic through the selected upstream proxy.
+2. **Forward through the gateway.** GuestGate uses gVisor’s userspace TCP/IP stack on the host to process packets from the VM. It applies the selected proxy mode and routing rules for that VM.
 
-As long as the VM keeps this adapter configuration, GuestGate is its only route to the internet. If the proxy service stops, GuestGate exits unexpectedly, or the upstream fails, internet access through that route stops.
+As long as the VM keeps this adapter configuration, GuestGate is its only route to the internet. When GuestGate stops, connections through the gateway stop. If only the upstream fails, allowed direct connections can still work.
 
-GuestGate forwards TCP and UDP from the VM. Use a DNS query or an HTTPS request to check the internet exit. ICMP echo does not pass through the upstream proxy.
+GuestGate forwards TCP and UDP from the VM. Check the internet exit with an HTTPS request from an app configured for the selected mode. ICMP echo does not pass through the upstream proxy.
+
+## Whole VM and per-app proxy modes
+
+Each VM defaults to **Whole VM**, which requires no app setup. To proxy selected apps, stop the VM’s proxy session, choose **Per app**, set the guest proxy name and port, then start the session again.
+
+1. In the app, select HTTP or SOCKS5. Both use host **guestgate.test** and port **3080** by default, without credentials. Both the name and port are editable. Ports 53 and 80 are reserved. This endpoint is served on the virtual gateway only.
+2. HTTP supports ordinary requests and HTTPS CONNECT. Enable remote DNS (socks5h) for SOCKS5. UDP requires SOCKS5 UDP ASSOCIATE support in both the app and the upstream. HTTP upstreams cannot proxy UDP.
+3. The gateway only answers standard DNS requests (UDP/TCP 53) for its proxy name and direct domains. Other queries time out. FakeIP is inactive. Upstream checks still use the configured DNS address.
+4. Unproxied outbound traffic is blocked except for matching direct IP, CIDR or port rules. Names passed to the proxy can match direct domain and port rules. Other apps can resolve direct domains through the host, but also need a matching direct IP or CIDR rule to connect. Block rules take priority.
+
+These controls apply to traffic through GuestGate. Traffic to peers on a shared host-only network may bypass the gateway.
 
 ## Access guest services from the host
 
@@ -72,17 +83,21 @@ The scripts support Windows PowerShell 5.1, PowerShell 7, or Python 3.7+ with it
 
 Open **Traffic analysis** in a VM’s active proxy session to see IP bytes observed by the gateway, including headers and retransmissions. The default view ranks domains and IPs by total bytes. **View flows** shows protocol and both endpoint addresses and ports. Sort by **First seen** to find newly active targets. Totals survive upstream changes and reset with the proxy session.
 
-Attribution uses observed A and AAAA answers and their CNAME chains, including FakeIP answers. A shared IP uses its first observed domain. Unidentified addresses appear as IPs. Hide trusted targets from the default view or select **Show hidden** to reveal them. The hidden list belongs to the VM and supports UTF-8 text import and export. **Block target** adds the selected domain or IP to the current VM’s block rules.
+In per-app mode, the app’s requested destination takes precedence. A five-tuple shared by multiple destinations is listed under the gateway name or IP. Flow details always show the actual peer address and port on the guest link.
+
+Otherwise, attribution uses observed A and AAAA answers and their CNAME chains, including FakeIP answers. A shared IP uses its first observed domain. Unidentified addresses appear as IPs. Hide trusted targets from the default view or select **Show hidden** to reveal them. The hidden list belongs to the VM and supports UTF-8 text import and export. **Block target** adds the selected domain or IP to the current VM’s block rules.
 
 ## Per-VM routing
 
-Select a VM and open **VM configuration → Routing rules…**. Enter one destination per line under **Block** or **Direct from host**. Use domains, individual IPv4 or IPv6 addresses, or networks in CIDR notation. For example, `172.16.0.0/16:8000` matches port 8000 throughout that IPv4 network, and `[2001:db8::/32]:443` matches port 443 on that IPv6 network.
+Select a VM and open **VM configuration → Routing rules…**. Enter one destination with a required port per line under **Block** or **Direct from host**. Use domains, individual IPv4 or IPv6 addresses, or networks in CIDR notation. For example, `172.16.0.0/16:8000` matches port 8000 throughout that IPv4 network, and `[2001:db8::/32]:443` matches port 443 on that IPv6 network.
 
-`*:8000` matches port 8000 on every forwarded destination, including domains, IPv4 and IPv6. Omit the port or use `:*` for all ports on the given address, as in `*.you.com:*`. You can edit rules while this VM’s proxy session is ready. Click **Save** to apply them to new queries and connections immediately. Established connections keep their route.
+`*:8000` matches port 8000 on every forwarded destination, including domains, IPv4 and IPv6. Use a port number from 1 to 65535 or `:*` for all ports, as in `*.you.com:*`. Loading a previously saved VM profile adds `:*` to any rules that omitted a port. Pasted and imported rules require explicit ports. You can edit rules while this VM’s proxy session is ready. Click **Save** to apply them to new queries and connections immediately. Established connections keep their route.
 
 **Export rules…** writes both lists to one UTF-8 text file. **Import rules…** validates the file and fills both lists for review. Click **Save** to keep the imported rules. **Copy routing rules** and **Paste rules** also transfer both lists. Legacy files with one `BLOCK` or `DIRECT` rule per line are also supported. You can also import and save rules during a session.
 
-Blocks take priority. The host opens direct connections and sends unmatched traffic through the upstream proxy. With `*.you.com` in **Block**, the gateway answers DNS queries for `a.you.com` locally with NOERROR and zero answer records in either FakeIP mode. The wildcard covers subdomains. To include the base domain, add `you.com` on its own line.
+Blocks take priority. The DNS and FakeIP behavior below applies to **Whole VM** mode.
+
+The host opens direct connections and sends unmatched traffic through the upstream proxy. With `*.you.com:*` in **Block**, the gateway answers DNS queries for `a.you.com` locally with NOERROR and zero answer records in either FakeIP mode. The wildcard covers subdomains. To include the base domain, add `you.com:*` on its own line.
 
 With FakeIP off, a domain in the direct list selects the host system resolver for A and AAAA queries. A port on the domain entry has no effect on DNS. For example, if the host resolves `intranet.example.org` to `172.16.1.20`, also add `172.16.1.20:8000` or `172.16.0.0/16:8000` to send port 8000 directly. Other ports use the upstream unless another rule matches.
 

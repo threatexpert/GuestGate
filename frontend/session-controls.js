@@ -75,6 +75,22 @@ function bindSessionControls(card,key) {
     }
   };
   node(".switch-upstream").onclick = () => openRouteDialog(machines.get(key),states[key],true);
+  const copy = node(".copy-app");
+  let reset;
+  copy.onclick = async () => {
+    const session = card.dataset.session, note = node(".app-feedback");
+    clearTimeout(reset);
+    setText(copy, "复制");
+    setText(note, "");
+    try {
+      await window.runtime.ClipboardSetText(node(".app-endpoint").textContent);
+      if (session !== card.dataset.session) return;
+      setText(copy, "已复制");
+      reset = setTimeout(() => setText(copy, "复制"), 1500);
+    } catch (e) {
+      if (session === card.dataset.session) setText(note, "复制失败 · " + String(e));
+    }
+  };
   node(".open-traffic").onclick = () => openTrafficAnalysis(key);
   node(".open-rules").onclick = () => routingRules.open(key);
   node(".open-mappings").onclick = () => openPortMappings(key);
@@ -110,8 +126,15 @@ function paintSessionControls(card,state) {
     delete record.dataset.pending;
     setText(feedback,"");
     setText(card.querySelector(".live-note"),"");
+    setText(card.querySelector(".app-feedback"),"");
+    setText(card.querySelector(".copy-app"), "复制");
   }
   const ready = state.Running && state.Phase === "ready";
+  const access=card.querySelector(".app-access");
+  access.hidden=!ready || !state.Stats?.AppEndpoint;
+  if (!access.hidden) {
+    setRawText(access.querySelector(".app-endpoint"),state.Stats.AppEndpoint);
+  }
   card.querySelector(".open-traffic").hidden = !ready;
   card.querySelector(".open-rules").hidden = !ready;
   card.querySelector(".open-mappings").hidden = !ready;

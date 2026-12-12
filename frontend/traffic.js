@@ -41,8 +41,9 @@ let openTrafficAnalysis;
       actions.append(button("加入阻断",()=>action(async (current,id)=>{
         current.saves=current.saves.catch(()=>{}).then(async ()=>{
           const lists=await api.RoutingLists(current.prefs.RouteRules||"");
-          if(lists.Block.split(/\r?\n/).some(line=>line.split("#")[0].trim().toLowerCase()===item.Target)) return;
-          lists.Block=[lists.Block,item.Target].filter(Boolean).join("\n");
+          const rule = (item.Target.includes(":") ? "[" + item.Target + "]" : item.Target) + ":*";
+          if(lists.Block.split(/\r?\n/).some(line=>line.split("#")[0].trim().toLowerCase()===rule.toLowerCase())) return;
+          lists.Block=[lists.Block,rule].filter(Boolean).join("\n");
           const rules=await api.RoutingText(lists);
           await api.SaveRoutingRules(current.vm.Path,id,{...current.prefs,RouteRules:rules});
           current.prefs.RouteRules=rules;

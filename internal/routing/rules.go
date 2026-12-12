@@ -143,9 +143,9 @@ func decode(raw string) (Rules, Lists, error) {
 			line = strings.TrimSpace(line[len(fields[0]):])
 			value = fields[1]
 		}
-		target, ok := destination(value)
-		if !ok {
-			return Rules{}, Lists{}, fmt.Errorf("分流规则第 %d 行的地址无效", i+1)
+		target, err := destination(value)
+		if err != nil {
+			return Rules{}, Lists{}, fmt.Errorf("分流规则第 %d 行%w", i+1, err)
 		}
 		rules.add(target, action)
 		last = action
@@ -163,8 +163,8 @@ func (l Lists) Text() (string, error) {
 			if addr == "" {
 				continue
 			}
-			if _, ok := destination(addr); !ok {
-				return "", fmt.Errorf("%s列表第 %d 行的地址无效", group.label, i+1)
+			if _, err := destination(addr); err != nil {
+				return "", fmt.Errorf("%s列表第 %d 行%w", group.label, i+1, err)
 			}
 		}
 		if text := strings.TrimSpace(group.text); text != "" {
@@ -175,33 +175,88 @@ func (l Lists) Text() (string, error) {
 	return raw, checkSize(raw)
 }
 
+var (
+	errAddress     = errors.New("的地址无效")
+	errMissingPort = errors.New("缺少端口，请在地址后加 :443 等端口或 :*（所有端口）。")
+	errPort        = errors.New("的端口无效，请填写 1–65535 的端口号或 *。")
+)
+
+// Only profiles saved by older releases may omit a port. Preserve comments
+// and formatting and never apply this conversion to imports or editor input.
+func UpgradeSavedRules(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	lines := strings.Split(raw, "\n")
+	changed := false
+	for i, line := range lines {
+		body, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(strings.TrimPrefix(body, "\uFEFF"))
+		if len(fields) != 1 && !(len(fields) == 2 && (strings.EqualFold(fields[0], "BLOCK") || strings.EqualFold(fields[0], "DIRECT"))) {
+			continue
+		}
+		addr := fields[len(fields)-1]
+		host, _, err := splitDestination(addr)
+		if err != errMissingPort || host != addr {
+			continue
+		}
+		if _, ok := ruleHost(host); !ok {
+			continue
+		}
+		at := strings.LastIndex(body, addr)
+		lines[i] = line[:at] + net.JoinHostPort(addr, "*") + line[at+len(addr):]
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	return strings.Join(lines, "\n")
+}
+
 func splitDestination(raw string) (host, port string, err error) {
 	if slash := strings.IndexByte(raw, '/'); slash >= 0 && !strings.HasPrefix(raw, "[") {
 		// In an unbracketed CIDR, only a colon after the prefix length starts a port.
 		if i := strings.IndexByte(raw[slash:], ':'); i >= 0 {
 			return raw[:slash+i], raw[slash+i+1:], nil
 		}
-		return raw, "*", nil
+		return raw, "", errMissingPort
 	}
-	if _, err := netip.ParseAddr(raw); err == nil || !strings.Contains(raw, ":") {
-		return raw, "*", nil
+	if !strings.Contains(raw, ":") {
+		return raw, "", errMissingPort
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		return raw[1 : len(raw)-1], "", errMissingPort
+	}
+	if _, err := netip.ParseAddr(raw); err == nil {
+		return raw, "", errMissingPort
 	}
 	return net.SplitHostPort(raw)
 }
 
-func destination(raw string) (ruleTarget, bool) {
-	var target ruleTarget
+func destination(raw string) (ruleTarget, error) {
 	host, port, err := splitDestination(raw)
-	if err != nil {
-		return target, false
+	if err != nil && err != errMissingPort {
+		return ruleTarget{}, errAddress
+	}
+	target, ok := ruleHost(host)
+	if !ok || (strings.HasPrefix(raw, "[") && !target.prefix.IsValid()) {
+		return ruleTarget{}, errAddress
+	}
+	if err == errMissingPort || port == "" {
+		return ruleTarget{}, errMissingPort
 	}
 	if port != "*" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || n == 0 {
-			return target, false
+			return ruleTarget{}, errPort
 		}
 		target.port = uint16(n)
 	}
+	return target, nil
+}
+
+func ruleHost(host string) (ruleTarget, bool) {
+	var target ruleTarget
 	if strings.Contains(host, "/") {
 		prefix, err := netip.ParsePrefix(host)
 		if err != nil {
@@ -220,9 +275,6 @@ func destination(raw string) (ruleTarget, bool) {
 		ip = ip.Unmap()
 		target.prefix = netip.PrefixFrom(ip, ip.BitLen())
 		return target, true
-	}
-	if strings.HasPrefix(raw, "[") {
-		return target, false
 	}
 	if host == "*" {
 		target.domain = "*"

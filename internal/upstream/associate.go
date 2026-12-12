@@ -214,7 +214,7 @@ func (p *Client) DialGuestPacket(ctx context.Context, peer netip.AddrPort) (net.
 	if err != nil {
 		return nil, err
 	}
-	switch routes.Target(target) {
+	switch routes.rawAction(target) {
 	case routing.Block:
 		return nil, routing.ErrBlocked
 	case routing.Direct:

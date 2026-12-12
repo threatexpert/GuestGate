@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -23,7 +24,7 @@ func TestWildcardBlockWithAndWithoutFullFakeIP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rules, err := routing.Parse("[block]\n*.you.com\n*.port.example:443")
+			rules, err := routing.Parse("[block]\n*.you.com:*\n*.port.example:443")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +105,7 @@ func TestGuestRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := tcp.Addr().(*net.TCPAddr).Port
-	rules, err := routing.Parse("DIRECT 127.0.0.0/8:" + strconv.Itoa(port) + "\nDIRECT localhost\nBLOCK *:443")
+	rules, err := routing.Parse("DIRECT 127.0.0.0/8:" + strconv.Itoa(port) + "\nDIRECT localhost:*\nBLOCK *:443")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestGuestRouting(t *testing.T) {
 	if _, err = client.DialGuestPacket(t.Context(), netip.AddrPortFrom(ip, 8000)); !errors.Is(err, ErrHTTPUDPUnsupported) {
 		t.Fatalf("DNS-only rule bypassed proxy: %v", err)
 	}
-	if err = client.UpdateRoutingRules("DIRECT localhost\nDIRECT " + peer.String() + "\nBLOCK *:443"); err != nil {
+	if err = client.UpdateRoutingRules("DIRECT localhost:*\nDIRECT " + peer.String() + "\nBLOCK *:443"); err != nil {
 		t.Fatal(err)
 	}
 	pc, err := client.DialGuestPacket(t.Context(), peer)
@@ -243,5 +244,66 @@ func TestFullFakeIPDirectTCP(t *testing.T) {
 	defer conn.Close()
 	if conn.RemoteAddr().String() != ln.Addr().String() {
 		t.Fatal("unexpected direct peer", conn.RemoteAddr())
+	}
+}
+
+func TestAppModeDefaultAndDirect(t *testing.T) {
+	c, err := Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subnet := netip.MustParsePrefix("10.0.0.0/24")
+	gw := netip.MustParseAddr("10.0.0.1")
+	mode := routing.AppProxy{Enabled: true}
+	if err = c.ConfigureMode(routing.Rules{}, true, mode, subnet, gw); err != nil {
+		t.Fatal(err)
+	}
+	checkBlocked := func(target string) {
+		t.Helper()
+		if _, err := c.DialGuestTCP(t.Context(), target, "guest"); !errors.Is(err, routing.ErrBlocked) {
+			t.Fatal(target, err)
+		}
+		if _, err := c.DialGuestPacket(t.Context(), netip.MustParseAddrPort(target)); !errors.Is(err, routing.ErrBlocked) {
+			t.Fatal(target, err)
+		}
+	}
+	checkBlocked("127.0.0.1:8080")
+	checkBlocked("[::1]:8000")
+	next, err := Parse("127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.InheritRoutes(c)
+	c = next
+	if err = c.UpdateRoutingRules("DIRECT 127.0.0.0/8:8080\nBLOCK 127.0.0.2:*"); err != nil {
+		t.Fatal(err)
+	}
+	r := c.Routes()
+	if a := r.AppEndpoint(); a != "guestgate.test:3080" || r.full {
+		t.Fatal(a, r.full)
+	}
+	if r.rawAction("127.0.0.1:8080") != routing.Direct || r.Target("remote.test:8080") != routing.Proxy {
+		t.Fatal("unexpected action")
+	}
+	checkBlocked("127.0.0.1:8081")
+	checkBlocked("127.0.0.2:8080")
+	// Profiles written before the direct fallback was removed must still block.
+	var legacy routing.AppProxy
+	if err = json.Unmarshal([]byte("{\"Enabled\":true,\"AllowDirect\":true}"), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.ConfigureMode(r.Rules, false, legacy, subnet, gw); err != nil {
+		t.Fatal(err)
+	}
+	checkBlocked("127.0.0.2:8080")
+	checkBlocked("127.0.0.1:8081")
+	if c.Routes().rawAction("127.0.0.1:8080") != routing.Direct {
+		t.Fatal("explicit direct rule ignored")
+	}
+	for _, bad := range []string{"abc:0", "*:3000", "127.0.0.1:1234", "bad:53", "bad:80", "bad:100000", "bad..:4000", "http://guest:3080"} {
+		mode.Address = bad
+		if _, _, err := mode.Endpoint(); err == nil {
+			t.Fatal("invalid address accepted", bad)
+		}
 	}
 }

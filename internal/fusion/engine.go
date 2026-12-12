@@ -27,6 +27,7 @@ import (
 )
 
 type Config struct {
+	AppProxy                                                      routing.AppProxy
 	RouteRules                                                    string
 	PortMappings                                                  string
 	VM, Proxy, DNS, GuestMAC, LinkMAC, SharedPrefix, SharedRouter string
@@ -154,7 +155,7 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 		guestIP = netip.AddrFrom4(base)
 	}
 
-	err = client.ConfigureRouting(rules, cfg.FakeIP, prefix, dns)
+	err = client.ConfigureMode(rules, cfg.FakeIP, cfg.AppProxy, prefix, dns)
 	if err != nil {
 		return err
 	}
@@ -164,6 +165,7 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	stopIO := context.AfterFunc(ctx, func() { wire.Close() })
 	defer func() { stopIO(); wire.Close() }()
 	live := &liveRoute{emit: emit, stats: telemetry.SessionStats{Server: client.Display(), DNS: dns.String()}, sample: telemetry.Sample{At: time.Now()}}
+	live.stats.AppEndpoint = client.Routes().AppEndpoint()
 	if cfg.EnableIPv6 {
 		live.ipv6 = guestipv6.New(cfg.VM+"\x00"+cmac.String(), func() net.HardwareAddr { return gmac },
 			func(packet []byte) error { return w.send(s.ethernet(s.clientMAC, guestipv6.EtherType, packet)) })

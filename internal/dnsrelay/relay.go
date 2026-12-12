@@ -21,6 +21,7 @@ import (
 
 // Each guest owns one DNS relay. Only a probe can enable UDP forwarding.
 type Relay struct {
+	Gateway  func() netip.Addr
 	ctx      context.Context
 	upstream *upstream.Client
 	demand   chan struct{}
@@ -107,6 +108,9 @@ func (r *Relay) exchange(ctx context.Context, target netip.AddrPort, query []byt
 		return nil, errors.New("invalid DNS message length")
 	}
 	routes := r.upstream.Routes()
+	if routes.AppPort != 0 {
+		return r.applicationDNS(ctx, routes, query, false)
+	}
 	action := routes.Target(target.String())
 	if action == routing.Block {
 		return nil, routing.ErrBlocked
