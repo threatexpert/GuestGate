@@ -56,11 +56,13 @@
 <p id="session-message" role="status" hidden></p>
 <div id="sessions" aria-label="选中虚拟机的代理会话"></div>
 <details id="config" hidden open class="panel" aria-labelledby="selected-name">
-<summary class="config-head"><div><span class="context">虚拟机配置</span><h2 id="selected-name"></h2></div><span id="save-state" role="status"></span></summary>
+<summary class="config-head"><div><span class="context">虚拟机配置</span><h2 id="selected-name"></h2><p id="config-summary" class="config-summary" hidden><span class="lock-note">运行中已锁定</span> <span id="config-summary-text"></span></p></div><span id="save-state" role="status"></span></summary>
 <p class="path" id="selected-path"></p>
 <p class="path" id="encrypted-note" hidden>此虚拟机已加密。启用时将自动读取 Windows 为它保存的密码。</p>
 <div class="network" id="network"></div>
 <form id="settings">
+<section class="form-group" aria-labelledby="group-connection">
+<h3 id="group-connection">连接</h3>
 <div class="proxy-choice">
 <label>代理方式<select name="proxyMode" aria-describedby="proxy-mode-hint"><option value="all">整机透明代理</option><option value="apps">按应用代理</option></select></label>
 <p class="quiet" id="proxy-mode-hint" aria-live="polite">
@@ -69,7 +71,7 @@
 </p>
 </div>
 <div class="fields">
-<div class="proxy-field"><label for="proxy-address">上游代理</label><div class="proxy-editor"><input id="proxy-address" name="proxy" autocomplete="off" spellcheck="false" placeholder="host:port、http://… 或 socks5s://…?psk=…" title="支持 SOCKS5、HTTP CONNECT 和 GONC SOCKS5S"><button id="proxy-eye" type="button" hidden aria-controls="proxy-address" aria-pressed="false" aria-label="显示代理密钥" title="显示代理密钥"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div></div>
+<div class="proxy-field"><div class="proxy-label"><label for="proxy-address">上游代理</label><span id="proxy-kind" class="proxy-kind" hidden></span></div><div class="proxy-editor"><input id="proxy-address" name="proxy" autocomplete="off" spellcheck="false" placeholder="host:port、http://… 或 socks5s://…?psk=…" title="支持 SOCKS5、HTTP CONNECT 和 GONC SOCKS5S"><button id="proxy-eye" type="button" hidden aria-controls="proxy-address" aria-pressed="false" aria-label="显示代理密钥" title="显示代理密钥"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div><p id="proxy-hint" class="field-hint" role="status" hidden></p></div>
 <label>DNS 服务器<input name="dns" autocomplete="off" spellcheck="false" placeholder="可留空，使用全局默认 DNS"></label>
 <label id="rest-label" hidden>VMware REST 密码<input name="rest" type="password" autocomplete="off"></label>
 </div>
@@ -80,12 +82,21 @@
 <p class="quiet" id="app-address-hint">各虚拟机网关代理地址可以相同，网关侧将转发至各自的上游代理。</p>
 <p class="quiet" id="app-dns-hint">使用 SOCKS5 时，请在应用中启用远程 DNS，由代理解析域名，关闭本地解析。</p>
 </section>
-<div class="mode-option">
-<label class="host-policy"><input type="checkbox" name="blockHost" checked><span id="mode-label">启用严格隔离模式（不勾选则使用仅主机模式）</span></label>
-<a class="capture-link" href="#network-modes-dialog" aria-haspopup="dialog" aria-controls="network-modes-dialog">两种模式的说明</a>
-<a class="capture-link" href="#port-map-dialog" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</a>
-<a class="capture-link" href="#routing-rules-dialog" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</a> <a class="capture-link" id="edit-traffic-hidden" href="#traffic-list-dialog" aria-haspopup="dialog" aria-controls="traffic-list-dialog">分析隐藏名单…</a>
+</section>
+<section class="form-group" aria-labelledby="group-network">
+<div class="group-head"><h3 id="group-network">网络隔离</h3><a class="capture-link" href="#network-modes-dialog" aria-haspopup="dialog" aria-controls="network-modes-dialog">两种模式的说明</a></div>
+<div class="mode-cards" role="radiogroup" aria-labelledby="group-network">
+<label class="mode-card"><input type="radio" name="isolation" value="strict" checked><span><strong>严格隔离</strong><small>虚拟机无法访问宿主机和其他虚拟机。</small></span></label>
+<label class="mode-card"><input type="radio" name="isolation" value="shared"><span><strong>仅主机模式</strong><small>可访问宿主机对该网段开放的端口，同网段虚拟机可互访。</small></span></label>
 </div>
+<label class="host-policy"><input type="checkbox" name="ipv6">启用 IPv6</label>
+</section>
+<section class="form-group" aria-labelledby="group-tools">
+<h3 id="group-tools">规则与访问</h3>
+<div class="tool-buttons"><button type="button" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</button><button type="button" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button><button type="button" id="edit-traffic-hidden" aria-haspopup="dialog" aria-controls="traffic-list-dialog">分析隐藏名单…</button></div>
+</section>
+<details class="form-group advanced" id="advanced-options">
+<summary>高级选项</summary>
 <div class="mode-option" id="fake-choice">
 <label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
 <a class="capture-link" href="#fakeip-dialog" aria-haspopup="dialog" aria-controls="fakeip-dialog">原理与优缺点</a>
@@ -95,8 +106,8 @@
 <p id="cert-help" class="quiet">符合查询证书吊销状态及下载中间证书的请求自动走上游代理。</p>
 <p id="cert-dns-note" class="quiet" hidden>未启用 FakeIP 时，普通 DNS 查询会通过上游代理获取真实 IP。</p>
 </div>
-<label class="host-policy"><input type="checkbox" name="ipv6">启用 IPv6</label>
 <label class="host-policy"><input type="checkbox" name="confirmExit" checked>启动时确认出口IP</label>
+</details>
 <section class="capture-config" aria-labelledby="capture-heading">
 <div class="capture-heading"><h3 id="capture-heading">解密与录制</h3><a class="capture-link" href="#capture-dialog" aria-haspopup="dialog" aria-controls="capture-dialog">证书与录制目录</a></div>
 <label class="host-policy"><input name="recordTraffic" type="checkbox">启动代理时自动录制 TCP/UDP 流量并尝试解密 TLS</label>
@@ -176,7 +187,7 @@
 </section>
 </div></main>
 <footer class="log-footer"><details id="activity">
-<summary>活动日志</summary>
+<summary>活动日志 <span id="log-badge" class="log-badge" hidden></span></summary>
 <div class="log-tools"><span id="log-note" role="status"></span><button type="button" id="log-copy">复制日志</button><button type="button" id="log-clear">清空</button></div>
 <div id="log-lines" tabindex="0" aria-label="最近的活动日志"></div>
 </details></footer>
@@ -310,7 +321,7 @@
 </dialog>
 <dialog id="closing" aria-labelledby="close-title"><h2 id="close-title">正在退出 GuestGate</h2><p id="close-note" role="status">清理完成后会自动关闭窗口。</p><ul id="close-list"></ul><button id="close-finish" hidden>关闭窗口</button></dialog>
 <template id="vm-tile"><button type="button" class="tile" aria-controls="vm-page" aria-pressed="false"><span class="monitor" aria-hidden="true"></span><span class="tile-info"><strong></strong><small></small><span class="tile-path"></span></span></button></template>
-<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><div class="session-actions"><button type="button" class="open-files" aria-haspopup="dialog" aria-expanded="false">文件管理…</button><button type="button" class="open-mappings" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button><button class="open-traffic" type="button" aria-controls="traffic-page">流量分析</button><button type="button" class="open-rules" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</button><button class="stop" type="button">停止代理</button></div></div>
+<template id="session"><article class="session panel"><div class="session-head"><div><span class="context">代理会话</span><h3></h3><p class="path"></p></div><span class="phase-badge" hidden></span><button class="stop" type="button">停止代理</button></div>
 <p class="isolation-status" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span></span></p>
 <p class="summary"></p>
 <div class="app-access" hidden>
@@ -328,21 +339,24 @@ GuestGate 会继续自动检测。</p>
 <div><span>↑ 上行速度</span><strong class="up-rate"></strong><small class="up-total"></small></div>
 <div><span>↓ 下行速度</span><strong class="down-rate"></strong><small class="down-total"></small></div>
 </div>
-<div class="upstream-head"><div class="upstream-server"><strong>上游代理</strong> <span class="server-address"></span></div>
-<div class="upstream-actions"><button type="button" class="probe-upstream">探测上游代理</button><button type="button" class="switch-upstream">切换上游…</button><button type="button" class="open-connections" aria-haspopup="dialog" aria-controls="connections-dialog">查看上游连接…</button></div></div>
-<p class="live-note quiet" role="status"></p>
 <dl class="health-list">
 <div data-check="Service"><dt>服务状态</dt><dd><b></b><small></small></dd></div>
 <div data-check="TCP"><dt>TCP 代理</dt><dd><b></b><small></small></dd></div>
 <div data-check="UDP"><dt>UDP 代理</dt><dd><b></b><small></small></dd></div>
 <div data-check="IPv6" hidden><dt>IPv6 出口</dt><dd><b></b></dd></div>
 </dl>
+<div class="upstream-head"><div class="upstream-server"><strong>上游代理</strong> <span class="server-address"></span></div>
+<div class="upstream-actions"><button type="button" class="probe-upstream">探测上游代理</button><button type="button" class="switch-upstream">切换上游…</button><button type="button" class="open-connections" aria-haspopup="dialog" aria-controls="connections-dialog">查看上游连接…</button></div></div>
+<p class="live-note quiet" role="status"></p>
 <p class="check-note" role="status"></p><p class="dial-error"></p>
 </section>
+<div class="session-toolbar">
+<div class="session-actions"><button type="button" class="open-files" aria-haspopup="dialog" aria-expanded="false">文件管理…</button><button class="open-traffic" type="button" aria-controls="traffic-page">流量分析</button><button type="button" class="open-rules" aria-haspopup="dialog" aria-controls="routing-rules-dialog">分流规则…</button><button type="button" class="open-mappings" aria-haspopup="dialog" aria-controls="port-map-dialog">端口映射…</button></div>
 <div class="session-tools recording-tools" hidden>
 <button type="button" class="record-toggle">开始录制流量并解密 TLS</button>
 <span class="recording-status" hidden><span class="recording-label"></span> · <button type="button" class="recording-folder">打开目录</button></span>
 <span class="recording-error" role="status"></span><span class="recording-feedback" role="status"></span>
+</div>
 </div>
 <details class="setup"><summary></summary><ol></ol></details><p class="session-error" role="status"></p></article></template>
 <template id="setup-step"><li>

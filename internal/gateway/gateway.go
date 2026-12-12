@@ -136,7 +136,7 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 	conn, err := h.dialer.DialGuestTCP(dialCtx, destination, src.String())
 	if err != nil {
 		detail := destination + " · " + err.Error()
-		h.activity.add("错误", "TCP "+detail)
+		h.activity.add(failureKind(err), "TCP "+detail)
 		if problem := localTCPDialProblem(err); problem != "" && h.dialer.Routes().Target(destination) == routing.Proxy {
 			h.localTCPError.Store(&problem)
 		}
@@ -266,7 +266,7 @@ func (h *gatewayHandler) serveDNS(flowCtx context.Context, c adapter.UDPConn, ta
 			return nil, err
 		}
 		if err != nil {
-			h.activity.add("错误", "DNS "+query+" · "+err.Error())
+			h.activity.add(failureKind(err), "DNS "+query+" · "+err.Error())
 			tap.Note("DNS 转发失败：" + err.Error())
 		} else {
 			tap.Data(1, reply)
@@ -489,7 +489,7 @@ func (h *gatewayHandler) DialUDP(ctx context.Context, _, peer netip.AddrPort) (n
 	h.activity.add("UDP", dst+" · 请求转发")
 	conn, err := h.dialer.DialGuestPacket(upstream.WithPurpose(ctx, upstream.UDPControl, dst), peer)
 	if err != nil {
-		h.activity.add("错误", "UDP "+dst+" · "+err.Error())
+		h.activity.add(failureKind(err), "UDP "+dst+" · "+err.Error())
 		h.gateway.recording().Failed(dst, true, err)
 		return nil, err
 	}

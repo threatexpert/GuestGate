@@ -1,7 +1,13 @@
 "use strict";
 {
-  const panel = el("activity"), list = el("log-lines"), note = el("log-note");
-  let cursor = 0, revision = 0, timer, clearing = false;
+  const panel = el("activity"), list = el("log-lines"), note = el("log-note"), badge = el("log-badge");
+  // Rule blocks are expected outcomes, so only failures raise the badge.
+  const alertKinds = new Set(["错误", "上游"]);
+  let cursor = 0, revision = 0, timer, clearing = false, unseen = 0;
+  function paintBadge() {
+    badge.hidden = panel.open || !unseen;
+    setText(badge, unseen + " 条错误");
+  }
   function append(entry) {
     const row = document.createElement("div");
     row.className = "log-line";
@@ -27,7 +33,12 @@
       // Leave selected rows in place even when the history reaches its limit.
       if (hasSelectedText(list)) return;
       const batch = await api.ActivitySince(cursor);
-      if (ticket !== revision || !panel.open || hasSelectedText(list)) return;
+      if (ticket !== revision || hasSelectedText(list)) return;
+      if (!panel.open) {
+        // Collapsed: rows still append so opening shows them, and alerts raise the badge.
+        unseen += batch.filter(entry => alertKinds.has(entry.Kind)).length;
+        paintBadge();
+      }
       if (batch.length) {
         const follow = !list.childElementCount || list.scrollHeight-list.scrollTop-list.clientHeight < 24;
         const rows = document.createDocumentFragment();
@@ -41,15 +52,18 @@
     } catch (e) {
       if (ticket === revision) setText(note, "读取日志失败 · "+String(e));
     } finally {
-      if (ticket === revision && panel.open) timer = setTimeout(()=>read(ticket), 900);
+      if (ticket === revision) timer = setTimeout(()=>read(ticket), panel.open ? 900 : 2000);
     }
   }
   function refreshLog() {
     clearTimeout(timer);
     const ticket = ++revision;
-    if (panel.open && !clearing) read(ticket);
+    if (panel.open) unseen = 0;
+    paintBadge();
+    if (!clearing) read(ticket);
   }
   panel.ontoggle = refreshLog;
+  refreshLog();
   panel.onkeydown = event => {
     if (event.key === "Escape") { panel.open = false; panel.querySelector("summary").focus(); }
   };

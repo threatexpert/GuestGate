@@ -49,6 +49,56 @@ function setLiveText(node, text) {
   if (!hasSelectedText(node)) setText(node, text);
 }
 
+// Mirrors upstream.Parse so the form can flag typos before starting. The worker remains authoritative.
+function proxyKind(raw) {
+  let text = (raw || "").trim();
+  if (!text) return null;
+  if (!text.includes("://")) text = "socks5://" + text;
+  const scheme = text.slice(0, text.indexOf("://")).toLowerCase();
+  const label = {socks5:"SOCKS5", http:"HTTP CONNECT", connect:"HTTP CONNECT", socks5s:"GONC SOCKS5S"}[scheme];
+  if (!label) return {error:"支持 SOCKS5、HTTP CONNECT 和 GONC SOCKS5S"};
+  const rest = text.slice(text.indexOf("://") + 3);
+  const authority = rest.split(/[/?#]/, 1)[0], tail = rest.slice(authority.length);
+  const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
+  const match = hostPort.match(/^(\[[\da-f:.]+\]|[^:[\]]+):(\d+)$/i);
+  if (!match || (tail && !tail.startsWith("?"))) return {label, error:"请输入有效的上游代理地址和端口"};
+  if (+match[2] < 1 || +match[2] > 65535) return {label, error:"上游代理端口无效"};
+  if (scheme === "socks5s" && !/[?&]psk=[^&]+/i.test(tail)) return {label, error:"GONC SOCKS5S 需要一个非空的 psk 参数"};
+  return {label, secure: scheme === "socks5s"};
+}
+
+function paintProxyKind(raw) {
+  const kind = proxyKind(raw), chip = el("proxy-kind"), hint = el("proxy-hint");
+  chip.hidden = !kind?.label;
+  chip.dataset.secure = String(!!kind?.secure);
+  setRawText(chip, kind?.label || "");
+  hint.hidden = !kind?.error;
+  setText(hint, kind?.error || "");
+  fields.proxy.setAttribute("aria-invalid", String(!!kind?.error));
+}
+
+// Credentials and PSKs never appear in the summary.
+function proxyForDisplay(raw) {
+  let text = (raw || "").trim();
+  for (const [a,b] of proxySecretRanges(text).reverse()) text = text.slice(0,a) + "••••" + text.slice(b);
+  return text;
+}
+
+function paintConfigSummary(row, state) {
+  const summary = el("config-summary");
+  summary.hidden = !state?.Running;
+  if (summary.hidden) return;
+  const p = row.prefs, parts = [
+    p.AppProxy?.Enabled ? "按应用代理" : "整机透明代理",
+    proxyForDisplay(p.Proxy) || "—",
+    p.AllowHostAccess ? "仅主机模式" : "严格隔离",
+  ];
+  if (p.FakeIP) parts.push("FakeIP");
+  if (p.EnableIPv6) parts.push("IPv6");
+  if (p.RecordTraffic) parts.push("录制");
+  setText(el("config-summary-text"), parts.join(" · "));
+}
+
 let needsElevation = false;
 function paintForm(fill = false) {
   const row = machines.get(selected);
@@ -80,7 +130,7 @@ function paintForm(fill = false) {
     proxyEditor.set(row.prefs.Proxy);
     fields.dns.value = row.prefs.DNS;
     fields.rest.value = row.prefs.RESTPassword || "";
-    fields.blockHost.checked=isolated;
+    fields.isolation.value=isolated ? "strict" : "shared";
     fields.fakeIP.checked=!!row.prefs.FakeIP;
     fields.proxyMode.value=row.prefs.AppProxy?.Enabled ? "apps" : "all";
     fields.appAddress.value=row.prefs.AppProxy?.Address || "guestgate.test:3080";
@@ -88,7 +138,11 @@ function paintForm(fill = false) {
     fields.ipv6.checked=!!row.prefs.EnableIPv6;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
+    // Keep non-default advanced choices visible instead of hiding them in a closed group.
+    el("advanced-options").open = !!(row.prefs.FakeIP || row.prefs.SkipExitConfirmation || row.prefs.AppProxy?.AutoCertificate);
   }
+  paintProxyKind(row.prefs.Proxy);
+  paintConfigSummary(row, state);
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
   const perApp = !!row.prefs.AppProxy?.Enabled;
   el("app-hint").hidden=el("app-options").hidden=!perApp;
@@ -96,7 +150,7 @@ function paintForm(fill = false) {
   el("cert-choice").hidden=!perApp;
   el("cert-dns-note").hidden=!perApp || !fields.autoCertificate.checked || fields.fakeIP.checked;
   fields.appAddress.required=perApp;
-  for (const input of [fields.proxyMode,fields.appAddress,fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
+  for (const input of [fields.proxyMode,fields.appAddress,fields.proxy, fields.dns, fields.rest, ...fields.isolation, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
   fields.autoCertificate.disabled=!!locked || !perApp;
   routingRules.sync();
   syncPortMappings(row, state);
@@ -152,6 +206,11 @@ function save(row) {
     if (row.revision===revision) {
       row.saveStatus="配置已保存";
       if (selected===row.key) paintForm();
+      setTimeout(()=>{
+        if (row.revision!==revision || row.saveStatus!=="配置已保存") return;
+        row.saveStatus="";
+        if (selected===row.key) paintForm();
+      },2000);
     }
   }, e=>{
     if (row.revision===revision) {
@@ -165,7 +224,7 @@ function save(row) {
 async function load(row) {
   try {
     const p=await api.LoadPreferences(row.vm.Path);
-    if (p) {row.prefs=p;row.saveStatus="已读取保存的配置";}
+    if (p) row.prefs=p;
     else {
       const legacy=localStorage.getItem("dns/"+row.key);
       if (legacy) {
@@ -215,7 +274,12 @@ function drawTiles() {
     else delete tile.dataset.phase;
     tile.title=displayPath(vm.Path);
     setRawText(tile.querySelector("strong"), vm.Name);
-    setText(tile.querySelector("small"), running ? runningPhaseLabels[state.Phase] : vm.CurrentNetwork);
+    const willSwitch = !running && !fusionHost && row.loaded && (row.prefs.AllowHostAccess ? !!vm.NeedsSwitch : !vm.IsOwnNetwork);
+    const notice = running ? "" : vm.Reason ? "problem" : willSwitch ? "switch" : "";
+    if (notice) tile.dataset.notice = notice; else delete tile.dataset.notice;
+    const rate = running && state.Phase === "ready" && state.Stats ? " · ↓ " + formatBytes(state.Stats.DownRate) + "/s" : "";
+    const idle = (vm.CurrentNetwork || "") + (notice === "problem" ? " · 无法启用" : notice === "switch" ? " · 启用时切换网络" : "");
+    setText(tile.querySelector("small"), running ? (runningPhaseLabels[state.Phase] || "") + rate : idle);
     setRawText(tile.querySelector(".tile-path"), names.get(vm.Name)>1 ? displayPath(vm.Path) : "");
   }
   setText(el("count"), hasMachineList ? String(count) : "");
@@ -306,6 +370,10 @@ function drawSessions() {
     const setup = card.querySelector(".setup");
     if (card.dataset.phase !== state.Phase) setup.open = state.Phase === "starting" || state.Phase === "error";
     card.dataset.phase=state.Phase;
+    const badge = card.querySelector(".phase-badge");
+    const phaseLabel = state.Phase === "error" ? "出错" : state.Running ? runningPhaseLabels[state.Phase] || "" : "";
+    badge.hidden = !phaseLabel;
+    setText(badge, phaseLabel);
     setRawText(card.querySelector("h3"), vm?.Name || key.split(/[\\/]/).pop());
     setRawText(card.querySelector(".path"), displayPath(vm?.Path || key));
     const done=state.Steps.filter(s=>s.State==="done" || s.State==="skipped").length;
@@ -351,7 +419,7 @@ form.oninput=()=>{
   const row=machines.get(selected);
   if (!row?.loaded) return;
   const AppProxy={Enabled:fields.proxyMode.value==="apps",Address:fields.appAddress.value.trim(),AutoCertificate:fields.autoCertificate.checked};
-  row.prefs={...row.prefs,AppProxy,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
+  row.prefs={...row.prefs,AppProxy,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:fields.isolation.value==="shared",FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
   row.error=""; save(row);paintForm();
 };
 el("export-ca").onclick=async()=>{
@@ -541,7 +609,7 @@ async function poll() {
 }
 el("refresh").onclick=refresh;
 el("about-version").textContent=el("app-version").textContent;
-for (const link of document.querySelectorAll('a[aria-haspopup="dialog"]')) {
+for (const link of document.querySelectorAll('[aria-haspopup="dialog"][aria-controls]')) {
   link.onclick=event=>{
     event.preventDefault();
     if (link.getAttribute("aria-controls") === "capture-dialog") { showCaptureSettings(); return; }

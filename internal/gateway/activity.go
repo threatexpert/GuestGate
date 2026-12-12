@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"guestgate/internal/activity"
+	"guestgate/internal/routing"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -81,4 +83,12 @@ func dnsQuestion(message []byte) string {
 		}
 	}
 	return "DNS 查询"
+}
+
+// failureKind keeps destinations refused by the user's own block rules out of the error stream.
+func failureKind(err error) string {
+	if errors.Is(err, routing.ErrBlocked) {
+		return "阻断"
+	}
+	return "错误"
 }
