@@ -310,6 +310,10 @@ func (a *App) runSession(ctx context.Context, vm, proxy, dns string, shared bool
 			cmd.Wait()
 			return errors.New("Fusion 会话返回了无效的进度")
 		}
+		if e.PKI != "" {
+			a.activity.record(vm, "PKI", e.PKI)
+			continue
+		}
 		if e.CleanupError != "" {
 			cleanupError = e.CleanupError
 			continue

@@ -118,7 +118,8 @@ func (s *Server) ServeUDP(guest net.Conn, src netip.AddrPort, port uint16) {
 		if err != nil {
 			continue
 		}
-		target := addr.String()
+		original := addr.String()
+		target := s.resolveTarget(original)
 		if !validTarget(target) {
 			continue
 		}
@@ -141,6 +142,9 @@ func (s *Server) ServeUDP(guest net.Conn, src netip.AddrPort, port uint16) {
 				}
 				direct[target] = c
 				sender := socks5.ParseAddr(c.RemoteAddr())
+				if target != original {
+					sender = append(socks5.Addr(nil), addr...)
+				}
 				workers.Go(func() {
 					stop := context.AfterFunc(a.ctx, func() { c.Close() })
 					defer stop()
@@ -166,7 +170,14 @@ func (s *Server) ServeUDP(guest net.Conn, src netip.AddrPort, port uint16) {
 			}
 			c.Write(data)
 		default:
-			if _, err = a.upstream.Write(buf[:n]); err != nil {
+			frame := buf[:n]
+			if original != target {
+				frame, err = socks5.EncodeUDPPacket(socks5.ParseAddrString(target), data)
+				if err != nil {
+					continue
+				}
+			}
+			if _, err = a.upstream.Write(frame); err != nil {
 				return
 			}
 		}

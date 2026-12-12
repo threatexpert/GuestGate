@@ -32,6 +32,7 @@ type Command struct {
 	Offset                     int
 }
 type LiveEvent struct {
+	PKI     string                   `json:",omitempty"`
 	Traffic *traffic.Page            `json:",omitempty"`
 	File    *filebridge.Result       `json:",omitempty"`
 	ID      uint64                   `json:",omitempty"`
@@ -80,6 +81,9 @@ func (f *forwarding) DialTCP(ctx context.Context, src, dst netip.AddrPort) (net.
 	target, err := routes.FakeIPs.Target(dst)
 	if err != nil {
 		return nil, err
+	}
+	if ep := f.apps.CertificateEndpoint(routes, src, dst, target); ep != nil {
+		return ep, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 26*time.Second)
 	defer cancel()
@@ -294,6 +298,7 @@ func (l *liveRoute) command(ctx context.Context, c Command, dns netip.Addr, onEr
 			next.close(false)
 			return err
 		}
+		next.apps.CertificateLog = l.f.apps.CertificateLog
 		l.f = next
 		l.probe = nil
 		l.stats.Probing = false

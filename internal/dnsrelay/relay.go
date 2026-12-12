@@ -139,6 +139,10 @@ func (r *Relay) exchange(ctx context.Context, target netip.AddrPort, query []byt
 		}
 		return reply[:n], nil
 	}
+	return r.proxyDNS(ctx, target, query)
+}
+
+func (r *Relay) proxyDNS(ctx context.Context, target netip.AddrPort, query []byte) ([]byte, error) {
 	r.mu.Lock()
 	a := r.verified
 	r.mu.Unlock()

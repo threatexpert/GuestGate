@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -60,7 +61,7 @@ func (t *Table) hostAnswer(ctx context.Context, name string, query, reply dnsmes
 	if (!tcp && len(data) > limit) || len(data) > 65535 {
 		reply.Truncated = true
 		reply.Answers = nil
-	} else if len(returned) == 0 || t.rememberReal(name, returned) {
+	} else if len(returned) == 0 || t.rememberReal(name, returned, 2*hostTTL) {
 		return data, true
 	} else {
 		// Do not return an address we cannot associate safely with its rules.
@@ -71,7 +72,44 @@ func (t *Table) hostAnswer(ctx context.Context, name string, query, reply dnsmes
 	return data, err == nil
 }
 
-func (t *Table) rememberReal(name string, ips []netip.Addr) bool {
+// RememberBlockedAnswer keeps port-specific blocks effective when per-app
+// DNS returns real addresses. Only follow aliases rooted at the queried name.
+func (t *Table) RememberBlockedAnswer(name string, wire []byte) bool {
+	var msg dnsmessage.Message
+	normalize := func(n dnsmessage.Name) string { return strings.ToLower(strings.TrimSuffix(n.String(), ".")) }
+	if msg.Unpack(wire) != nil || !msg.Response || len(msg.Questions) != 1 || normalize(msg.Questions[0].Name) != name {
+		return false
+	}
+	aliases := make(map[string]string)
+	for _, rr := range msg.Answers {
+		if c, ok := rr.Body.(*dnsmessage.CNAMEResource); ok && rr.Header.Class == dnsmessage.ClassINET {
+			aliases[normalize(rr.Header.Name)] = normalize(c.CNAME)
+		}
+	}
+	chain := make(map[string]bool)
+	for n := name; n != "" && !chain[n]; n = aliases[n] {
+		chain[n] = true
+	}
+	var ips []netip.Addr
+	lifetime := 2 * hostTTL
+	for _, rr := range msg.Answers {
+		if rr.Header.Class != dnsmessage.ClassINET || !chain[normalize(rr.Header.Name)] {
+			continue
+		}
+		switch v := rr.Body.(type) {
+		case *dnsmessage.AResource:
+			ips = append(ips, netip.AddrFrom4(v.A))
+		case *dnsmessage.AAAAResource:
+			ips = append(ips, netip.AddrFrom16(v.AAAA).Unmap())
+		default:
+			continue
+		}
+		lifetime = max(lifetime, time.Duration(rr.Header.TTL)*time.Second)
+	}
+	return len(ips) == 0 || t.rememberReal(name, ips, lifetime)
+}
+
+func (t *Table) rememberReal(name string, ips []netip.Addr, lifetime time.Duration) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
@@ -119,12 +157,12 @@ func (t *Table) rememberReal(name string, ips []netip.Addr) bool {
 		if _, exists := names[name]; !exists {
 			t.realCount++
 		}
-		names[name] = now.Add(2 * hostTTL)
+		names[name] = now.Add(lifetime)
 	}
 	return true
 }
 
-// RealNames returns names recently resolved to ip by this guest's host lookup.
+// RealNames returns names recently resolved to ip for this guest.
 func (t *Table) RealNames(ip netip.Addr) []string {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

@@ -15,13 +15,14 @@ import (
 
 // Published snapshots are immutable. The session command loop serializes writes.
 type GuestRoutes struct {
-	AppName string
-	AppPort uint16
-	Rules   routing.Rules
-	FakeIPs *fakeip.Table
-	full    bool
-	subnet  netip.Prefix
-	dns     netip.Addr
+	AppName         string
+	AppPort         uint16
+	Rules           routing.Rules
+	FakeIPs         *fakeip.Table
+	FakeIP          bool
+	AutoCertificate bool
+	subnet          netip.Prefix
+	dns             netip.Addr
 }
 
 var defaultRoutes GuestRoutes
@@ -47,7 +48,14 @@ func (c *Client) ConfigureMode(rules routing.Rules, full bool, mode routing.AppP
 	if err != nil {
 		return err
 	}
-	return c.publishRoutes(GuestRoutes{Rules: rules, full: full && !mode.Enabled, subnet: subnet, dns: dns, AppName: name, AppPort: port})
+	return c.publishRoutes(GuestRoutes{
+		Rules: rules, FakeIP: full, subnet: subnet, dns: dns, AppName: name, AppPort: port,
+		AutoCertificate: mode.Enabled && mode.AutoCertificate,
+	})
+}
+
+func (r *GuestRoutes) Resolver() netip.AddrPort {
+	return netip.AddrPortFrom(r.dns, 53)
 }
 
 func (r *GuestRoutes) AppEndpoint() string {
@@ -76,16 +84,16 @@ func (c *Client) UpdateRoutingRules(raw string) error {
 }
 
 func (c *Client) publishRoutes(next GuestRoutes) error {
-	enabled := next.full || next.Rules.HasDomains()
+	enabled := next.FakeIP || next.Rules.HasDomains()
 	if next.FakeIPs == nil && enabled {
 		next.FakeIPs = fakeip.New(next.subnet, next.dns)
 	}
 	if next.FakeIPs != nil {
 		var onlyDomains func(string) bool
-		if !next.full {
+		if !next.FakeIP {
 			onlyDomains = next.Rules.MatchesBlockedName
 		}
-		needsPool := next.full || (next.AppPort == 0 && next.Rules.HasPortDomainBlock())
+		needsPool := next.FakeIP || (next.AppPort == 0 && next.Rules.HasPortDomainBlock())
 		var err error
 		next.FakeIPs, err = next.FakeIPs.WithPolicy(onlyDomains, next.Rules.BlocksDomain, next.Rules.HasDirectDomain, !needsPool)
 		if err != nil {
@@ -97,9 +105,9 @@ func (c *Client) publishRoutes(next GuestRoutes) error {
 }
 
 // A name recovered from full FakeIP can select a direct route. Remembered
-// host DNS answers only enforce blocks on real-IP connections.
+// real DNS answers only enforce blocks on real-IP connections.
 func (r *GuestRoutes) Target(target string) routing.Action {
-	action := r.Rules.Target(target, r.full || r.AppPort != 0)
+	action := r.Rules.Target(target, r.FakeIP || r.AppPort != 0)
 	if r.FakeIPs == nil || action == routing.Block {
 		return action
 	}

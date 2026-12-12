@@ -1,15 +1,18 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"net"
+	"net/http"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/threatexpert/flowrelay/socks5"
+	"golang.org/x/net/dns/dnsmessage"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
@@ -86,5 +89,63 @@ func TestGuestAppProxyUDP(t *testing.T) {
 	c.Close()
 	if n, err := upstreamControl.Read(buf[:]); n != 0 || err == nil {
 		t.Fatal("control still open")
+	}
+}
+
+func TestCertificateGuestStack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	g := &gateway{link: channel.New(64, 1500, ""), ip: netip.MustParseAddr("192.0.2.77"), activity: new(activityBatch)}
+	proxy := dnsListener(t)
+	client, err := upstream.Parse(proxy.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := routing.AppProxy{Enabled: true, AutoCertificate: true}
+	if err = client.ConfigureMode(routing.Rules{}, true, mode, netip.MustParsePrefix("192.0.2.0/24"), g.ip); err != nil {
+		t.Fatal(err)
+	}
+	h, stop, err := g.startStack(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	guest := virtualGuest(t, ctx, g)
+	q := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("issuer.test."), Class: dnsmessage.ClassINET, Type: dnsmessage.TypeA}}}
+	wire, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := h.dns.Exchange(ctx, netip.MustParseAddrPort("192.0.2.53:53"), wire)
+	if err != nil || q.Unpack(reply) != nil || len(q.Answers) != 1 {
+		t.Fatal(err, q)
+	}
+	ip := q.Answers[0].Body.(*dnsmessage.AResource).A
+	for _, path := range []string{"/index.html", "/example.crl"} {
+		dest := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(ip), Port: 80}
+		c, err := gonet.DialContextTCP(ctx, guest, dest, ipv4.ProtocolNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		writeDNSBytes(t, c, []byte("GET "+path+" HTTP/1.1\r\nHost: issuer.test\r\nUser-Agent: Microsoft-CryptoAPI/12.0\r\n\r\n"))
+		want := 403
+		if path == "/example.crl" {
+			tunnel := acceptDNSControl(t, proxy, 0)
+			expectDNSCommand(t, tunnel, 1, "issuer.test:80")
+			dnsReplyCode(t, tunnel, 0, 80)
+			req, err := http.ReadRequest(bufio.NewReader(tunnel))
+			if err != nil || req.Host != "issuer.test" || req.RequestURI != path {
+				t.Fatal(req, err)
+			}
+			writeDNSBytes(t, tunnel, []byte("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nhtml"))
+			want = 502
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil || resp.StatusCode != want {
+			t.Fatal(path, resp, err)
+		}
+		resp.Body.Close()
 	}
 }

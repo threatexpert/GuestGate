@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threatexpert/flowrelay"
@@ -22,18 +23,21 @@ import (
 )
 
 type Server struct {
-	Client   *upstream.Client
-	Relay    func(context.Context, net.Conn, net.Conn, string) error
-	mu       sync.Mutex
-	sessions map[uint16]*association
+	Client           *upstream.Client
+	Relay            func(context.Context, net.Conn, net.Conn, string) error
+	CertificateLog   func(string)
+	certificateFlows atomic.Int32
+	mu               sync.Mutex
+	sessions         map[uint16]*association
 }
 
 // FlowRelay requests a net.Conn before it completes the guest handshake.
 // This endpoint owns no host socket. Serve runs on the established guest
 // stream so FINs, cancellation and session shutdown have a single owner.
 type Endpoint struct {
-	server   *Server
-	src, dst netip.AddrPort
+	server            *Server
+	src, dst          netip.AddrPort
+	certificateTarget string
 }
 
 func (s *Server) Endpoint(src, dst netip.AddrPort) *Endpoint {
@@ -49,7 +53,23 @@ func (*Endpoint) SetReadDeadline(time.Time) error  { return net.ErrClosed }
 func (*Endpoint) SetWriteDeadline(time.Time) error { return net.ErrClosed }
 
 func (e *Endpoint) Serve(ctx context.Context, guest net.Conn) {
+	if e.certificateTarget != "" {
+		e.serveCertificate(ctx, guest)
+		return
+	}
 	e.server.serve(ctx, guest, e.src, e.dst.Addr())
+}
+
+// Apps can pass a locally resolved synthetic address to HTTP CONNECT or SOCKS.
+func (s *Server) resolveTarget(target string) string {
+	if peer, err := netip.ParseAddrPort(target); err == nil {
+		mapped, err := s.Client.Routes().FakeIPs.Target(peer)
+		if err != nil {
+			return ""
+		}
+		return mapped
+	}
+	return target
 }
 
 func (s *Server) serve(ctx context.Context, guest net.Conn, src netip.AddrPort, gateway netip.Addr) {
@@ -97,6 +117,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn, src netip.AddrPort, 
 		}
 	}
 	limit.N = 1 << 62
+	target = s.resolveTarget(target)
 	if !validTarget(target) {
 		if socks {
 			replySOCKS(guest, 8, nil)

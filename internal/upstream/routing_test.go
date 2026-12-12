@@ -279,8 +279,8 @@ func TestAppModeDefaultAndDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := c.Routes()
-	if a := r.AppEndpoint(); a != "guestgate.test:3080" || r.full {
-		t.Fatal(a, r.full)
+	if a := r.AppEndpoint(); a != "guestgate.test:3080" || !r.FakeIP {
+		t.Fatal(a, r.FakeIP)
 	}
 	if r.rawAction("127.0.0.1:8080") != routing.Direct || r.Target("remote.test:8080") != routing.Proxy {
 		t.Fatal("unexpected action")

@@ -84,6 +84,7 @@ function paintForm(fill = false) {
     fields.fakeIP.checked=!!row.prefs.FakeIP;
     fields.proxyMode.value=row.prefs.AppProxy?.Enabled ? "apps" : "all";
     fields.appAddress.value=row.prefs.AppProxy?.Address || "guestgate.test:3080";
+    fields.autoCertificate.checked=!!row.prefs.AppProxy?.AutoCertificate;
     fields.ipv6.checked=!!row.prefs.EnableIPv6;
     fields.recordTraffic.checked=!!row.prefs.RecordTraffic;
     fields.confirmExit.checked=!row.prefs.SkipExitConfirmation;
@@ -91,10 +92,12 @@ function paintForm(fill = false) {
   const locked = !row.loaded || row.busy || state?.Running || !row.present;
   const perApp = !!row.prefs.AppProxy?.Enabled;
   el("app-hint").hidden=el("app-options").hidden=!perApp;
-  el("whole-hint").hidden=el("fake-choice").hidden=perApp;
+  el("whole-hint").hidden=perApp;
+  el("cert-choice").hidden=!perApp;
+  el("cert-dns-note").hidden=!perApp || !fields.autoCertificate.checked || fields.fakeIP.checked;
   fields.appAddress.required=perApp;
   for (const input of [fields.proxyMode,fields.appAddress,fields.proxy, fields.dns, fields.rest, fields.blockHost, fields.fakeIP, fields.ipv6, fields.confirmExit, fields.recordTraffic]) input.disabled = !!locked;
-  fields.fakeIP.disabled=!!locked || perApp;
+  fields.autoCertificate.disabled=!!locked || !perApp;
   routingRules.sync();
   syncPortMappings(row, state);
   el("capture-help").hidden=!row.prefs.RecordTraffic;
@@ -347,7 +350,7 @@ function drawSessions() {
 form.oninput=()=>{
   const row=machines.get(selected);
   if (!row?.loaded) return;
-  const AppProxy={Enabled:fields.proxyMode.value==="apps",Address:fields.appAddress.value.trim()};
+  const AppProxy={Enabled:fields.proxyMode.value==="apps",Address:fields.appAddress.value.trim(),AutoCertificate:fields.autoCertificate.checked};
   row.prefs={...row.prefs,AppProxy,DNS:fields.dns.value,RESTPassword:fields.rest.value,AllowHostAccess:!fields.blockHost.checked,FakeIP:fields.fakeIP.checked,EnableIPv6:fields.ipv6.checked,SkipExitConfirmation:!fields.confirmExit.checked,RecordTraffic:fields.recordTraffic.checked};
   row.error=""; save(row);paintForm();
 };

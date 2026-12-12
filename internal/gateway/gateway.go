@@ -127,6 +127,9 @@ func (h *gatewayHandler) DialTCP(ctx context.Context, src, peer netip.AddrPort) 
 	if err != nil {
 		return nil, err
 	}
+	if ep := h.apps.CertificateEndpoint(routes, src, peer, destination); ep != nil {
+		return ep, nil
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, proxyTCPTimeout)
 	defer cancel()
 	h.activity.add("TCP", destination+" · 请求连接")
@@ -504,6 +507,7 @@ func (g *gateway) stackOn(ctx context.Context, client *upstream.Client, link *ch
 	}
 	h.apps.Client = client
 	h.apps.Relay = h.relayTCP
+	h.apps.CertificateLog = func(message string) { h.activity.add("PKI", message) }
 	h.dns.Gateway = func() netip.Addr { return g.ip }
 	h.files.ReservedPort = client.Routes().AppPort
 	session, err := dnsrelay.StartGuestSession(child, flowrelay.Config{

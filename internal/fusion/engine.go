@@ -180,6 +180,7 @@ func Run(parent context.Context, cfg Config, wire io.ReadWriteCloser, routes []n
 	if err != nil {
 		return err
 	}
+	live.f.apps.CertificateLog = func(message string) { emit(LiveEvent{PKI: message}) }
 	defer func() {
 		// Interrupt a blocked Ethernet write before waiting for the transmitter.
 		cancel()

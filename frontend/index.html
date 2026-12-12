@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GuestGate</title><link rel="icon" href="guestgate.ico"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="files.css"></head>
 <body><header class="appbar"><div class="brand"><span class="brandmark" aria-hidden="true"></span><div class="brand-copy">
-<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.7</small></div>
+<div class="brand-title"><h1>GuestGate</h1><small id="app-version" class="brand-version">v1.0.8</small></div>
 <p class="subtitle">VMware 虚拟机网关 · 整机代理与按应用代理 <a class="header-link" id="open-guide" href="#guide-dialog" aria-haspopup="dialog" aria-controls="guide-dialog">工作原理</a></p>
 </div></div></header>
 <dialog id="guide-dialog" class="app-dialog" aria-labelledby="guide-title">
@@ -27,7 +27,7 @@
 </dialog>
 <dialog id="fakeip-dialog" class="app-dialog" aria-labelledby="fakeip-title">
 <h2 id="fakeip-title">FakeIP 的原理与优缺点</h2>
-<p>启用 FakeIP 后，整域阻断返回空答案，其他域名的普通 A 查询返回合成地址。应用连接这个地址时，GuestGate 从映射找回域名，结合端口匹配规则。命中直连规则由宿主机连接，其余未被阻断的连接走上游代理。</p>
+<p>启用 FakeIP 后，普通 A 查询返回合成地址。应用连接时，GuestGate 还原域名，结合端口匹配阻断和直连规则。整机透明代理会将其余连接发往上游。按应用代理仍会阻断未使用网关代理地址的其他连接，已启用的证书验证代理除外。</p>
 <ul class="guide-body">
   <li><strong>首次访问可能更快。</strong> 客户机可以立即开始连接，省去单独经代理查询 A 记录的往返。代理延迟较高时收益更明显；已有缓存或直接按 IP 访问时，收益有限。</li>
   <li><strong>看到的 DNS 结果会改变。</strong> 普通 AAAA 查询返回空应答。不存在的域名也可能先得到合成 IPv4，直到连接时才报错。分析样本时，如果需要记录真实 IP 或观察“域名不存在”（NXDOMAIN），请关闭 FakeIP 并移除匹配的域名分流规则。</li>
@@ -65,7 +65,7 @@
 <label>代理方式<select name="proxyMode" aria-describedby="proxy-mode-hint"><option value="all">整机透明代理</option><option value="apps">按应用代理</option></select></label>
 <p class="quiet" id="proxy-mode-hint" aria-live="polite">
 <span id="whole-hint">虚拟机内应用无需设置。</span>
-<span id="app-hint" hidden>虚拟机内不使用 <strong>网关代理地址</strong> 的应用都无法联网，直连规则除外。</span>
+<span id="app-hint" hidden>虚拟机内不使用 <strong>网关代理地址</strong> 的应用默认不能联网，直连规则和已启用的证书验证代理除外。</span>
 </p>
 </div>
 <div class="fields">
@@ -89,6 +89,11 @@
 <div class="mode-option" id="fake-choice">
 <label class="host-policy"><input type="checkbox" name="fakeIP">启用 FakeIP</label>
 <a class="capture-link" href="#fakeip-dialog" aria-haspopup="dialog" aria-controls="fakeip-dialog">原理与优缺点</a>
+</div>
+<div id="cert-choice" hidden>
+<label class="host-policy"><input type="checkbox" name="autoCertificate" aria-describedby="cert-help cert-dns-note">自动代理证书验证流量</label>
+<p id="cert-help" class="quiet">符合查询证书吊销状态及下载中间证书的请求自动走上游代理。</p>
+<p id="cert-dns-note" class="quiet" hidden>未启用 FakeIP 时，普通 DNS 查询会通过上游代理获取真实 IP。</p>
 </div>
 <label class="host-policy"><input type="checkbox" name="ipv6">启用 IPv6</label>
 <label class="host-policy"><input type="checkbox" name="confirmExit" checked>启动时确认出口IP</label>
@@ -186,7 +191,7 @@
 <form id="routing-rules-form">
 <p class="quiet" id="rules-format">每行填写域名、IP 或 CIDR 网段，必须带端口。用 :* 表示所有端口，用 *:8000 匹配所有地址的 8000 端口。阻断优先。</p>
 <p class="quiet" id="rules-general">其余流量走上游代理。规则按虚拟机保存。</p>
-<p class="quiet" id="rules-app-help" hidden>应用交给代理的域名可按域名直连。未配置代理的应用可用宿主机解析直连域名，连接时仍需匹配直连 IP 或网段。</p>
+<p class="quiet" id="rules-app-help" hidden>应用交给代理的域名和 FakeIP 还原的域名可按域名直连。其他应用在关闭 FakeIP 时可通过宿主机解析直连域名，连接还需匹配直连 IP 或网段。阻断和直连规则优先于证书验证代理。</p>
 <div class="rules-columns">
 <label for="rules-block">阻断<textarea id="rules-block" aria-describedby="rules-format rules-status" rows="7" autofocus spellcheck="false" autocapitalize="off" placeholder="*.example.org:*&#10;203.0.113.8:443"></textarea></label>
 <label for="rules-direct">宿主机直连<textarea id="rules-direct" aria-describedby="rules-format rules-status rules-direct-off rules-direct-on" rows="7" spellcheck="false" autocapitalize="off" placeholder="intranet.example.org:*&#10;172.16.0.0/16:8000"></textarea></label>

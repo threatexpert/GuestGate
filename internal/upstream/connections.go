@@ -47,6 +47,21 @@ func (c *Client) DialGuestTCP(ctx context.Context, target, source string) (net.C
 func (c *Client) DialAppTCP(ctx context.Context, target, source string) (net.Conn, error) {
 	return c.dialTracked(ctx, target, source, c.Routes().Target(target))
 }
+
+// Recheck after reading the request: a live rule edit may have changed
+// eligibility. This path must never fall back to a host socket.
+func (c *Client) DialCertificateTCP(ctx context.Context, target, host, source string) (*GuestTCP, error) {
+	r := c.Routes()
+	if !r.AutoCertificate || r.Target(target) != routing.Proxy || r.Target(host) == routing.Block {
+		return nil, routing.ErrBlocked
+	}
+	conn, err := c.dialTracked(ctx, target, source, routing.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	return conn.(*GuestTCP), nil
+}
+
 func (c *Client) dialTracked(ctx context.Context, target, source string, action routing.Action) (net.Conn, error) {
 	flow := &guestFlow{source: source}
 	conn, err := c.dialStream(context.WithValue(ctx, guestKey{}, flow), target, action)

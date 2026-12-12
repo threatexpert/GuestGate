@@ -4,6 +4,7 @@ import Darwin
 struct AppProxyConfig: Decodable {
     let Enabled: Bool
     let Address: String
+    let AutoCertificate: Bool?
 }
 
 final class FusionSession {
@@ -133,7 +134,7 @@ final class FusionSession {
         try wire.close()
         var cfg: [String:Any]=["RouteRules":routeRules,"PortMappings":portMappings,"FakeIP":fakeIP,"EnableIPv6":enableIPv6,"VM":vm,"GuestMAC":nic.mac,"LinkMAC":header[2],"Proxy":proxy,"DNS":dns]
         if let appProxy {
-            cfg["AppProxy"] = ["Enabled":appProxy.Enabled,"Address":appProxy.Address] as [String:Any]
+            cfg["AppProxy"] = ["Enabled":appProxy.Enabled,"Address":appProxy.Address,"AutoCertificate":appProxy.AutoCertificate ?? false] as [String:Any]
         }
         if shared {cfg["SharedPrefix"]=header[3];cfg["SharedRouter"]=header[4]}
         var json=try JSONSerialization.data(withJSONObject:cfg);json.append(10)

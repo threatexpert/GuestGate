@@ -10,8 +10,9 @@ import (
 
 // The zero value keeps existing VM profiles in whole-machine mode.
 type AppProxy struct {
-	Enabled bool
-	Address string
+	Enabled         bool
+	Address         string
+	AutoCertificate bool
 }
 
 func (a AppProxy) Endpoint() (string, uint16, error) {
